@@ -1,0 +1,13 @@
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "323b43f4851d8f8293e0cd603636748a0f1472b6ee520b336376118a1e2fc9a6",
+    "path": "/sms",
+    "payload": {
+      "content": "Your code",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "ACMEX"
+    }
+  }
+]

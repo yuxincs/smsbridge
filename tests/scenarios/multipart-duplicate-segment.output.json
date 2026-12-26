@@ -1,0 +1,23 @@
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "b09cb8948630335915e9529ac48134c207796b24ec644e91c81c934d37301171",
+    "path": "/sms",
+    "payload": {
+      "content": "<MISSING PART #1>1234",
+      "date": "2026-12-25T12:34:56+00:00",
+      "multipart": {
+        "complete": false,
+        "missing_parts": [
+          1
+        ],
+        "parts_count": 2,
+        "received_parts": [
+          2
+        ],
+        "reference": "4096-2"
+      },
+      "sender": "+15550102034"
+    }
+  }
+]

@@ -1,0 +1,6 @@
+{
+  "steps": [
+    {"at": {"command": "AT+CMGL=4", "reply": ["+CMTI: \"ME\",1", "OK"]}},
+    {"at": {"command": "AT+CPMS=\"ME\"", "reply": ["+CMS ERROR: 302"]}}
+  ]
+}

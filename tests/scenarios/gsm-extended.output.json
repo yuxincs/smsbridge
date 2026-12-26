@@ -1,0 +1,13 @@
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "86a5df7249d4895bb7ed8ba5a1e306aebbee4578c07e62b33c1cfff62d9d5c4b",
+    "path": "/sms",
+    "payload": {
+      "content": "Café {42} €",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "+15550102034"
+    }
+  }
+]

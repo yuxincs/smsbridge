@@ -1,0 +1,22 @@
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "5755789603d4259642d6bf2ad483cb108d3b6593a8c1db72aa3429f773f216c9",
+    "path": "/sms",
+    "payload": {
+      "content": "test😊!",
+      "date": "2026-12-25T12:34:56+00:00",
+      "multipart": {
+        "complete": true,
+        "missing_parts": [],
+        "parts_count": 2,
+        "received_parts": [
+          1,
+          2
+        ],
+        "reference": "1025-2"
+      },
+      "sender": "+15550102034"
+    }
+  }
+]

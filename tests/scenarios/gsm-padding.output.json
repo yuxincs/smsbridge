@@ -1,0 +1,13 @@
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "9800594ca654753765d8207a269303cdbf0edbed5225c44e41c99381af4d2a1a",
+    "path": "/sms",
+    "payload": {
+      "content": "1234567",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "+15550102034"
+    }
+  }
+]
