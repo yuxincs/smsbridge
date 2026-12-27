@@ -12,7 +12,11 @@ The bridge keeps SMS parts, retry timers and pending webhooks in RAM. It creates
 
 ## Run
 
-With Rust 1.89 or later and a C compiler for TLS, run the following from the project root.
+Use the latest stable Rust release and a C compiler for TLS. The [toolchain file](rust-toolchain.toml) selects the stable channel. Run `rustup update stable` to update your local compiler.
+
+If Homebrew’s standalone Rust comes first on your `PATH`, select Homebrew’s rustup tools for this shell with `export PATH="$(brew --prefix rustup)/bin:$PATH"`.
+
+Run these commands from the project root.
 
 ```sh
 cargo test --locked
@@ -20,7 +24,7 @@ cargo build --release --locked
 target/release/smsbridge --help
 ```
 
-All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON modem scripts with expected deliveries, using a simulated serial port and a local HTTP server.
+All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON modem scripts with Insta snapshots of expected deliveries in `tests/testdata/`. They use a simulated serial port and a local HTTP server.
 
 To run against real hardware, stop other readers of the AT port, set the environment variables in [the sample configuration](deploy/smsbridge.env.example), then start `target/release/smsbridge`. The executable reads its environment directly. It does not load a dotenv file.
 

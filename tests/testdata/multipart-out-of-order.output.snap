@@ -1,0 +1,27 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/multipart-out-of-order.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "9651e9b95b761e7a0c9bc1de332f1fcd1a97250b4d1c907a98bcbd87cd5c1198",
+    "path": "/sms",
+    "payload": {
+      "content": "Hello world",
+      "date": "2026-12-25T12:34:56+00:00",
+      "multipart": {
+        "complete": true,
+        "missing_parts": [],
+        "parts_count": 2,
+        "received_parts": [
+          1,
+          2
+        ],
+        "reference": "42-2"
+      },
+      "sender": "+15550102034"
+    }
+  }
+]

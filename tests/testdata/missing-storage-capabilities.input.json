@@ -1,0 +1,22 @@
+{
+  "manual_storage": true,
+  "steps": [
+    {
+      "at": {
+        "command": "AT+CPMS?",
+        "reply": ["+CPMS: \"SM\",1,20,\"SM\",1,20,\"SM\",1,20", "OK"]
+      }
+    },
+    { "at": { "command": "AT+CPMS=?", "reply": ["ERROR"] } },
+    {
+      "scan": [
+        {
+          "slot": 7,
+          "pdu": "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D"
+        }
+      ]
+    },
+    { "webhook": 200 },
+    { "delete": [7] }
+  ]
+}

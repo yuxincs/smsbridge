@@ -1,0 +1,50 @@
+{
+  "steps": [
+    {
+      "at": {
+        "command": "AT+CMGL=4",
+        "reply": [
+          "+CMGL: 1,0,,29",
+          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
+          "+CMTI: \"SM\",1",
+          "OK"
+        ]
+      }
+    },
+    {
+      "at": {
+        "command": "AT+CMGR=1",
+        "reply": [
+          "+CMGR: 1,,29",
+          "07915155100000F1040B915155102030",
+          "+CMTI: \"ME\",2",
+          "F40000622152214365000BC337B90C8AC966B49A0D",
+          "OK"
+        ]
+      }
+    },
+    "hold_webhook",
+    {
+      "at": {
+        "command": "AT+CPMS=\"ME\"",
+        "reply": ["+CPMS: 0,20,0,20,0,20", "OK"]
+      }
+    },
+    { "at": { "command": "AT+CMGR=2", "reply": ["+CMS ERROR: 321"] } },
+    { "respond": 200 },
+    {
+      "at": {
+        "command": "AT+CPMS=\"SM\"",
+        "reply": ["+CPMS: 1,20,0,20,0,20", "OK"]
+      }
+    },
+    {
+      "read": {
+        "slot": 1,
+        "pdu": "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D"
+      }
+    },
+    { "at": { "command": "AT+CMGD=1", "reply": ["+CMTI: \"SM\",5", "OK"] } },
+    { "at": { "command": "AT+CMGR=5", "reply": ["+CMS ERROR: 321"] } }
+  ]
+}

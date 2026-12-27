@@ -1,0 +1,29 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/reused-slot.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "7e7b504e374cf00a49c5a93fb7bcc90cc35e8dcd14c4e48e31758b4b50dc0412",
+    "path": "/sms",
+    "payload": {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "+15550102034"
+    }
+  },
+  {
+    "destination": "webhook",
+    "idempotency_key": "9800594ca654753765d8207a269303cdbf0edbed5225c44e41c99381af4d2a1a",
+    "path": "/sms",
+    "payload": {
+      "content": "1234567",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "+15550102034"
+    }
+  }
+]

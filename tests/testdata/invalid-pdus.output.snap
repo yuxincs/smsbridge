@@ -1,0 +1,6 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/invalid-pdus.input.json
+---
+[]

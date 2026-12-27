@@ -1,0 +1,11 @@
+{
+  "manual_storage": true,
+  "steps": [
+    {
+      "at": {
+        "command": "AT+CPMS?",
+        "reply": ["+CPMS: \"XX\",1,20,\"SM\",1,20,\"SM\",1,20", "OK"]
+      }
+    }
+  ]
+}

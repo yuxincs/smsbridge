@@ -1,0 +1,27 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/chinese-traditional-multipart.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "47492a765425558c73dc33124a12379d7e1453e7f27cd2d48de4675bec3225ae",
+    "path": "/sms",
+    "payload": {
+      "content": "【列車通知】因沿線施工，您預訂的12月28日上午9時30分班次將延後20分鐘發車。請留意車站廣播及月臺資訊。如需改搭其他班次，請持原車票至服務櫃檯辦理，免收手續費。",
+      "date": "2026-12-25T12:34:56+08:00",
+      "multipart": {
+        "complete": true,
+        "missing_parts": [],
+        "parts_count": 2,
+        "received_parts": [
+          1,
+          2
+        ],
+        "reference": "82-2"
+      },
+      "sender": "12345"
+    }
+  }
+]

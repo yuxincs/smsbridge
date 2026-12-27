@@ -1,0 +1,18 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/unicode.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "412882bbda986a93a05ae133423356afd580a1713a74f96785d2374b45f8b8ae",
+    "path": "/sms",
+    "payload": {
+      "content": "验证码 1234 😊",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "sender": "+15550102034"
+    }
+  }
+]
