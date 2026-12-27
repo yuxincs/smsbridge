@@ -1,5 +1,6 @@
 //! Each pair in tests/testdata runs the compiled bridge in a fresh process.
 mod device;
+mod trace;
 mod webhook;
 
 use std::{collections::BTreeSet, fs, path::Path, process::ExitCode, time::Duration};

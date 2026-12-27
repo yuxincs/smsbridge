@@ -4,21 +4,16 @@ use std::{
     fs,
     io::{self, BufRead, BufReader, Write},
     os::unix::fs::PermissionsExt,
-    process::{Child, Command, Stdio},
+    process::Stdio,
     sync::Mutex,
-    thread,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
-use nix::{
-    sys::signal::{Signal, kill},
-    unistd::Pid,
-};
 use serde::Deserialize;
 use serialport::{SerialPort, TTYPort};
 
-use crate::{Script, TIMEOUT};
+use crate::{Script, TIMEOUT, trace};
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -42,7 +37,7 @@ impl Sms {
 }
 
 pub struct Bridge {
-    child: Child,
+    child: storage_audit::Child,
     cwd: tempfile::TempDir,
     modem: BufReader<TTYPort>,
     // Keep a peer open while the process starts to avoid a PTY hangup.
@@ -62,28 +57,29 @@ impl Bridge {
             TTYPort::pair()?
         };
         master.set_timeout(TIMEOUT)?;
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
-        cmd.current_dir(cwd.path())
-            .env_clear()
-            .env("TMPDIR", cwd.path())
-            .env("SMSBRIDGE_SERIAL_PORT", peer.name().context("unnamed PTY")?)
-            // The old database setting should never enable writes.
-            .env("SMSBRIDGE_DATABASE", cwd.path().join("legacy.sqlite3"))
-            .env(
-                "SMSBRIDGE_HEALTH_INTERVAL_SECS",
-                if script.heartbeat { "300" } else { "0" },
-            )
-            .env("SMSBRIDGE_WEBHOOK_URL", url)
-            .stderr(Stdio::null());
-        if let Some(timeout) = script.multipart_timeout_secs {
-            cmd.env("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", timeout.to_string());
-        }
-        // macOS PTYs don't implement the hardware baud rate ioctl.
-        #[cfg(target_os = "macos")]
-        cmd.env("SMSBRIDGE_BAUD_RATE", "0");
+        let tty = peer.name().context("unnamed PTY")?;
+        let child = trace::spawn(Some(tty), |cmd| {
+            cmd.current_dir(cwd.path())
+                .env("TMPDIR", cwd.path())
+                // The old database setting should never enable writes.
+                .env("SMSBRIDGE_DATABASE", cwd.path().join("legacy.sqlite3"))
+                .env(
+                    "SMSBRIDGE_HEALTH_INTERVAL_SECS",
+                    if script.heartbeat { "300" } else { "0" },
+                )
+                .env("SMSBRIDGE_WEBHOOK_URL", url)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            if let Some(timeout) = script.multipart_timeout_secs {
+                cmd.env("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", timeout.to_string());
+            }
+            // macOS PTYs don't implement the hardware baud rate ioctl.
+            #[cfg(target_os = "macos")]
+            cmd.env("SMSBRIDGE_BAUD_RATE", "0");
+        })?;
 
         let mut bridge = Self {
-            child: cmd.spawn()?,
+            child,
             cwd,
             modem: BufReader::new(master),
             _peer: peer,
@@ -201,31 +197,13 @@ impl Bridge {
     }
 
     pub fn stop(&mut self) -> Result<()> {
-        kill(Pid::from_raw(self.child.id() as i32), Signal::SIGTERM)?;
-        let start = Instant::now();
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                ensure!(status.success(), "bridge exited with {status}");
-                break;
-            }
-            ensure!(
-                start.elapsed() < TIMEOUT,
-                "bridge did not stop after SIGTERM"
-            );
-            thread::sleep(Duration::from_millis(20));
-        }
+        self.child.terminate()?;
+        let status = self.child.wait(TIMEOUT)?.status;
+        ensure!(status.success(), "bridge exited with {status}");
         ensure!(
             self.cwd.path().read_dir()?.next().is_none(),
             "bridge wrote files"
         );
         Ok(())
-    }
-}
-
-impl Drop for Bridge {
-    fn drop(&mut self) {
-        // Clean up even when a script assertion fails.
-        let _ = self.child.kill();
-        let _ = self.child.wait();
     }
 }

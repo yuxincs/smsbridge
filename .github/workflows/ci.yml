@@ -35,7 +35,7 @@ jobs:
         run: npm exec --yes --ignore-scripts --package=prettier@3.10.3 -- make fmt-check
 
       - name: Run Clippy
-        run: cargo clippy --locked --all-targets -- -D warnings
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Run end-to-end tests
         env:

@@ -16,7 +16,7 @@ Use the latest stable Rust release and a C compiler for TLS. The [toolchain file
 
 If Homebrew’s standalone Rust comes first on your `PATH`, select Homebrew’s rustup tools for this shell with `export PATH="$(brew --prefix rustup)/bin:$PATH"`.
 
-Run these commands from the project root.
+The [Linux E2E storage checks](tests/README.md#linux-storage-checks) need Linux 5.3 or newer and permission to trace child processes. Run these commands from the project root.
 
 ```sh
 cargo test --locked

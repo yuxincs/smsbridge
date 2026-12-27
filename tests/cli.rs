@@ -1,14 +1,9 @@
 //! Check startup behavior by launching the real binary.
-use std::{
-    ffi::OsStr,
-    io::Read,
-    os::unix::ffi::OsStrExt,
-    process::{Command, Stdio},
-    thread,
-    time::{Duration, Instant},
-};
+mod trace;
 
-use anyhow::{Context, Result, bail};
+use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt, process::Stdio, time::Duration};
+
+use anyhow::{Context, Result};
 use serialport::{SerialPort, TTYPort};
 
 #[test]
@@ -39,30 +34,41 @@ fn rejects_non_utf8_webhook_without_printing_its_value() -> Result<()> {
 
 fn startup_error(key: &str, value: impl AsRef<OsStr>) -> Result<String> {
     let dir = tempfile::tempdir()?;
-    let mut child = Command::new(env!("CARGO_BIN_EXE_smsbridge"))
-        .current_dir(dir.path())
-        .env_clear()
-        .env("SMSBRIDGE_WEBHOOK_URL", "http://127.0.0.1:1/private-token")
-        .env("SMSBRIDGE_SERIAL_PORT", dir.path().join("no-such-port"))
-        .env(key, value)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
+    let mut child = trace::spawn(None, |cmd| {
+        cmd.current_dir(dir.path())
+            .env("SMSBRIDGE_WEBHOOK_URL", "http://127.0.0.1:1/private-token")
+            .env("SMSBRIDGE_SERIAL_PORT", dir.path().join("no-such-port"))
+            .env(key, value)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    })?;
     // If a bad setting slips through, the daemon retries the port forever.
-    let start = Instant::now();
-    while child.try_wait()?.is_none() {
-        if start.elapsed() >= Duration::from_secs(5) {
-            let _ = child.kill();
-            child.wait()?;
-            bail!("bridge did not reject {key} at startup");
-        }
-        thread::sleep(Duration::from_millis(20));
-    }
-    let output = child.wait_with_output()?;
+    let output = child.wait(Duration::from_secs(5))?;
     assert!(!output.status.success(), "{key} was accepted");
     assert!(output.stdout.is_empty(), "unexpected stdout for {key}");
     assert!(dir.path().read_dir()?.next().is_none());
     Ok(String::from_utf8(output.stderr)?)
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn detects_a_denied_write_to_redirected_stderr() -> Result<()> {
+    // A startup error writes to fd 2. The kernel rejects the write, so an
+    // empty file alone cannot tell us whether the audit is working.
+    let log = tempfile::NamedTempFile::new()?;
+    let read_only = std::fs::File::open(log.path())?;
+    let mut child = trace::spawn(None, |cmd| {
+        cmd.env("SMSBRIDGE_WEBHOOK_URL", "").stderr(read_only);
+    })?;
+    let error = child
+        .wait(Duration::from_secs(5))
+        .expect_err("missed write attempt");
+    assert_eq!(
+        error.root_cause().to_string(),
+        "forbidden filesystem operation: write"
+    );
+    assert_eq!(log.as_file().metadata()?.len(), 0);
+    Ok(())
 }
 
 #[test]
@@ -70,23 +76,22 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
     for (scheme, expected) in [("http", 1), ("https", 0)] {
         let (mut modem, peer) = TTYPort::pair()?;
         modem.set_timeout(Duration::from_secs(5))?;
-        let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
-        cmd.env_clear()
-            .env("SMSBRIDGE_SERIAL_PORT", peer.name().context("unnamed PTY")?)
-            .env(
+        let tty = peer.name().context("unnamed PTY")?;
+        let mut child = trace::spawn(Some(tty), |cmd| {
+            cmd.env(
                 "SMSBRIDGE_WEBHOOK_URL",
                 format!("{scheme}://127.0.0.1:1/private-path?token=private-query"),
             )
             .stderr(Stdio::piped());
-        #[cfg(target_os = "macos")]
-        cmd.env("SMSBRIDGE_BAUD_RATE", "0");
+            #[cfg(target_os = "macos")]
+            cmd.env("SMSBRIDGE_BAUD_RATE", "0");
+        })?;
 
         // The warning must precede the first modem command, even if the modem never replies.
-        let mut child = cmd.spawn()?;
         let mut command = [0; 4];
         let ready = modem.read_exact(&mut command);
-        let _ = child.kill();
-        let output = child.wait_with_output()?;
+        child.terminate()?;
+        let output = child.wait(Duration::from_secs(5))?;
         ready?;
         assert_eq!(&command, b"AT\r\n");
 

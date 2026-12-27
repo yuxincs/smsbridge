@@ -1,0 +1,19 @@
+[package]
+name = "storage-audit"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+anyhow = "1"
+nix = { version = "0.26", default-features = false, features = ["signal"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+linux-raw-sys = { version = "0.12", features = ["ptrace"] }
+nix = { version = "0.26", default-features = false, features = ["ptrace"] }
+rustix = { version = "1", features = ["process"] }

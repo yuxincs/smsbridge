@@ -1,3 +1,7 @@
+[workspace]
+members = ["tests/storage-audit"]
+default-members = ["."]
+
 [package]
 name = "smsbridge"
 version = "0.2.0"
@@ -5,7 +9,7 @@ edition = "2024"
 rust-version = "1.89"
 description = "An in-memory SMS to webhook bridge for an AT modem in PDU mode"
 publish = false
-# device.rs and webhook.rs are modules of the e2e runner.
+# Only cli.rs and e2e.rs are test binaries. The other files are shared helpers.
 autotests = false
 
 [[bin]]
@@ -36,8 +40,8 @@ signal-hook = "0.3"
 [dev-dependencies]
 insta = { version = "1.49", features = ["json"] }
 libtest-mimic = "0.8"
-nix = { version = "0.26", default-features = false, features = ["signal"] }
 serde = { version = "1", features = ["derive"] }
+storage-audit = { path = "tests/storage-audit" }
 tempfile = "3"
 tiny_http = "0.12"
 
