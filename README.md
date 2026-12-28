@@ -37,22 +37,21 @@ rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
 cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
 ```
 
-Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd unit](src/install/smsbridge.service) and [configuration template](src/install/smsbridge.env.example). A native build on the board works too.
+Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd units](src/install/smsbridge.service.in) and [configuration template](src/install/smsbridge.env.example). A native build on the board works too.
 
 On Debian or Armbian running systemd, install from the directory containing the binary. The installer checks for a running systemd manager and an executable `systemctl` before writing any files.
 
 ```sh
 sudo ./smsbridge --install
-sudoedit /etc/smsbridge.env
 ```
 
-`--install` installs `/usr/local/bin/smsbridge` and `/etc/systemd/system/smsbridge.service`, creates a root-only `/etc/smsbridge.env` (mode `0600`) if missing, and reloads systemd. The unit uses [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=), so systemd provides the unprivileged `smsbridge` account. Installation is the only mode that writes files. It leaves the current service state unchanged.
+`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.env` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation is the only mode that writes files. It leaves the current service state unchanged.
 
 For offline installation, set `DESTDIR` to the absolute path of a mounted Linux image that already contains systemd. The installer checks the image for the systemd executable and leaves the host service manager alone.
 
-### Configure and start
+### One modem
 
-systemd reads [`EnvironmentFile=/etc/smsbridge.env`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=) each time it starts the bridge. Put one `NAME=value` per line without `export`. The installer leaves shell settings out of the file. Keep the webhook URL out of the public unit file and command line. The private file restricts access on disk, but the URL is still present in the process environment.
+Run `sudoedit /etc/smsbridge.env`. systemd reads [`EnvironmentFile=/etc/smsbridge.env`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=) each time it starts the bridge. Put one `NAME=value` per line without `export`. The installer leaves shell settings out of the file. Keep the webhook URL out of the public unit file and command line. The private file restricts access on disk, but the URL is still present in the process environment.
 
 Set `SMSBRIDGE_WEBHOOK_URL` to the final endpoint, preferably HTTPS. For plain HTTP, the bridge warns once on startup without printing the URL. The warning is visible in the foreground. The supplied systemd service discards it.
 
@@ -67,9 +66,43 @@ sudo systemctl enable --now smsbridge.service
 sudo systemctl status smsbridge.service
 ```
 
-After editing the environment file, run `sudo systemctl restart smsbridge.service`. To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart the service. Reinstalling replaces the executable and unit, preserves the private environment file and leaves systemd drop-ins intact.
+After editing the environment file, run `sudo systemctl restart smsbridge.service`.
 
-The [service](src/install/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders, receivers and webhook URLs.
+### Multiple modems
+
+Use one [systemd instance](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Specifiers) per modem. Each instance reads its own private file and runs under a separate account. Each can use the same webhook or a different endpoint. Choose short instance names like `modem1` and `modem2`. Keep phone numbers out of service names.
+
+If switching from a single service, stop it with `sudo systemctl disable --now smsbridge.service` before reusing its port. Create the files once.
+
+```sh
+sudo install -d -m 0700 /etc/smsbridge
+sudo cp -n /etc/smsbridge.env /etc/smsbridge/modem1.env
+sudo cp -n /etc/smsbridge.env /etc/smsbridge/modem2.env
+sudoedit /etc/smsbridge/modem1.env /etc/smsbridge/modem2.env
+```
+
+Each file needs all three settings. For example, put these in `/etc/smsbridge/modem1.env`.
+
+```ini
+SMSBRIDGE_WEBHOOK_URL=https://example.org/sms
+SMSBRIDGE_SERIAL_PORT=/dev/serial/by-id/usb-modem-one-if02-port0
+SMSBRIDGE_RECEIVER=+12025550101
+```
+
+Use the actual AT port and a unique receiver for each modem. In `modem2.env`, select the second port and set a different receiver such as `+12025550102`. Check `ls -l /dev/serial/by-id/ /dev/serial/by-path/` for stable paths. If the modems have identical USB identifiers, use distinct physical paths and keep each modem in its assigned USB socket. Update the receiver if you move the SIM.
+
+```sh
+sudo systemctl enable --now smsbridge@modem1.service smsbridge@modem2.service
+sudo systemctl status smsbridge@modem1.service smsbridge@modem2.service
+```
+
+Restart just the changed instance after editing its file, for example `sudo systemctl restart smsbridge@modem2.service`. Outside systemd, start one process with its own environment for each modem.
+
+### Upgrades and storage
+
+To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart each active instance. Reinstalling replaces the executable and units, preserves private environment files and leaves systemd drop-ins intact.
+
+The [service](src/install/smsbridge.service.in) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders, receivers and webhook URLs.
 
 ### Upgrade from 0.1.0
 

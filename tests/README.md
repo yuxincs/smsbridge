@@ -14,7 +14,7 @@ This checks the system calls exercised during the suite. It cannot measure unrel
 
 ## Linux installer checks
 
-The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Only these deliberate installation writes run outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check file modes, embedded contents, privacy, refusal of unsafe configuration files and preservation of settings when reinstalling from the installed binary.
+The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Only these deliberate installation writes run outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check both systemd units, per-instance configuration paths and accounts, file modes, privacy, refusal of unsafe configuration files and preservation of settings when reinstalling from the installed binary.
 
 ## Add a scenario
 

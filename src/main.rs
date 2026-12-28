@@ -29,8 +29,9 @@ Usage: smsbridge [--help | --version | --install]
 
 Forward incoming modem SMS to a JSON webhook. Configure with environment variables.
 
---install  Install the binary, systemd unit and initial /etc/smsbridge.env on Linux.
+--install  Install the binary, systemd units and initial /etc/smsbridge.env on Linux.
            Run as root on a systemd host. Does not enable or start the service.
+           Use smsbridge@NAME.service with /etc/smsbridge/NAME.env per modem.
            For offline installs, set DESTDIR to the root of a systemd image.
 
 SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint

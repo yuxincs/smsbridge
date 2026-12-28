@@ -14,8 +14,15 @@ use tempfile::NamedTempFile;
 
 use crate::SYSTEMD_ONLY;
 
-const SERVICE: &[u8] = include_bytes!("smsbridge.service");
-const TEMPLATE: &[u8] = include_bytes!("smsbridge.env.example");
+const CONFIG: &[u8] = include_bytes!("smsbridge.env.example");
+
+fn service(user: &str, environment: &str) -> String {
+    format!(
+        include_str!("smsbridge.service.in"),
+        user = user,
+        environment = environment
+    )
+}
 
 fn executable(path: &Path) -> bool {
     path.metadata()
@@ -64,19 +71,21 @@ pub fn run() -> Result<()> {
         status.success(),
         "systemctl daemon-reload failed ({status})"
     );
+    println!("Installed smsbridge.service and smsbridge@.service.");
     println!(
-        "Installed smsbridge.service. Review SMSBRIDGE_WEBHOOK_URL and the modem port with sudoedit /etc/smsbridge.env."
+        "For one modem, edit /etc/smsbridge.env and run sudo systemctl enable --now smsbridge.service."
     );
-    println!("Run sudo systemctl enable --now smsbridge.service to enable and start it.");
     println!(
-        "For a running service, apply upgrades with sudo systemctl restart smsbridge.service."
+        "For multiple modems, configure /etc/smsbridge/NAME.env with a webhook, serial port and receiver for each smsbridge@NAME.service."
     );
+    println!("Restart running services to apply upgrades.");
     Ok(())
 }
 
 fn install(root: &Path) -> Result<()> {
     let config = root.join("etc/smsbridge.env");
     let unit = root.join("etc/systemd/system/smsbridge.service");
+    let template = root.join("etc/systemd/system/smsbridge@.service");
     let binary = root.join("usr/local/bin/smsbridge");
     let existing = regular_file(&config)?;
     if let Some(info) = &existing {
@@ -87,15 +96,26 @@ fn install(root: &Path) -> Result<()> {
         );
     }
     regular_file(&unit)?;
+    regular_file(&template)?;
     regular_file(&binary)?;
 
-    // Finish writing both files before replacing either one. Rename also works
+    // Finish staging all files before replacing any of them. Rename also works
     // when the installed executable is running or is the installer itself.
     let executable = File::open("/proc/self/exe").context("opening the running executable")?;
     let new_binary = stage(&binary, executable, 0o755)?;
-    let new_unit = stage(&unit, SERVICE, 0o644)?;
+    let single = service("smsbridge", "EnvironmentFile=/etc/smsbridge.env");
+    // Empty defaults make the bridge reject an instance missing either
+    // setting. EnvironmentFile overrides them before systemd starts it.
+    // A distinct dynamic user also isolates each process's environment.
+    let instance = service(
+        "smsbridge-%i",
+        "Environment=SMSBRIDGE_SERIAL_PORT= SMSBRIDGE_RECEIVER=\n\
+         EnvironmentFile=/etc/smsbridge/%i.env",
+    );
+    let new_unit = stage(&unit, single.as_bytes(), 0o644)?;
+    let new_template = stage(&template, instance.as_bytes(), 0o644)?;
     if existing.is_none() {
-        stage(&config, TEMPLATE, 0o600)?
+        stage(&config, CONFIG, 0o600)?
             .persist_noclobber(&config)
             .context("creating smsbridge.env")?;
     }
@@ -105,6 +125,9 @@ fn install(root: &Path) -> Result<()> {
     new_unit
         .persist(&unit)
         .context("installing smsbridge.service")?;
+    new_template
+        .persist(&template)
+        .context("installing smsbridge@.service")?;
     Ok(())
 }
 

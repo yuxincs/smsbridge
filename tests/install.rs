@@ -68,17 +68,33 @@ fn installs_the_bundle_and_preserves_private_settings_on_upgrade() -> Result<()>
     let root = dir.path();
     let binary = root.join("usr/local/bin/smsbridge");
     let service = root.join("etc/systemd/system/smsbridge.service");
+    let template = root.join("etc/systemd/system/smsbridge@.service");
     let env = root.join("etc/smsbridge.env");
 
     let output = install(Path::new(EXE), root)?;
     assert!(output.status.success(), "{output:?}");
-    for (path, mode) in [(&binary, 0o755), (&service, 0o644), (&env, 0o600)] {
+    for (path, mode) in [
+        (&binary, 0o755),
+        (&service, 0o644),
+        (&template, 0o644),
+        (&env, 0o600),
+    ] {
         assert_eq!(path.metadata()?.mode() & 0o7777, mode);
     }
-    assert_eq!(
-        fs::read(&service)?,
-        include_bytes!("../src/install/smsbridge.service")
-    );
+    let single = fs::read_to_string(&service)?;
+    let instance = fs::read_to_string(&template)?;
+    assert!(single.contains("EnvironmentFile=/etc/smsbridge.env\n"));
+    assert!(single.contains("User=smsbridge\n"));
+    assert!(instance.contains("User=smsbridge-%i\n"));
+    assert!(instance.contains("Environment=SMSBRIDGE_SERIAL_PORT= SMSBRIDGE_RECEIVER=\n"));
+    assert!(instance.contains("EnvironmentFile=/etc/smsbridge/%i.env\n"));
+    assert!(!instance.contains("/etc/smsbridge.env"));
+    for unit in [single, instance] {
+        assert!(unit.contains("ExecStart=/usr/local/bin/smsbridge\n"));
+        assert!(unit.contains("DynamicUser=yes\n"));
+        assert!(unit.contains("ProtectSystem=strict\n"));
+        assert!(!unit.contains(SECRET));
+    }
     assert_eq!(
         fs::read(&env)?,
         include_bytes!("../src/install/smsbridge.env.example")
@@ -86,11 +102,15 @@ fn installs_the_bundle_and_preserves_private_settings_on_upgrade() -> Result<()>
 
     let settings = format!("SMSBRIDGE_WEBHOOK_URL={SECRET}?a=1&b=2\n");
     fs::write(&env, &settings)?;
+    let modem = root.join("etc/smsbridge/modem1.env");
+    fs::create_dir_all(modem.parent().unwrap())?;
+    fs::write(&modem, &settings)?;
     let before = env.metadata()?.ino();
     let output = install(&binary, root)?;
     assert!(output.status.success(), "{output:?}");
     assert_eq!(env.metadata()?.ino(), before);
     assert_eq!(fs::read_to_string(env)?, settings);
+    assert_eq!(fs::read_to_string(modem)?, settings);
     Ok(())
 }
 
@@ -102,6 +122,13 @@ fn rejects_symlinks_and_non_private_configuration_before_installing() -> Result<
     fs::create_dir(root.join("etc"))?;
     let other = root.join("other");
     fs::write(&other, "untouched")?;
+    let template = root.join("etc/systemd/system/smsbridge@.service");
+    fs::create_dir_all(template.parent().unwrap())?;
+    symlink(&other, &template)?;
+    assert!(!install(Path::new(EXE), root)?.status.success());
+    assert_eq!(fs::read_to_string(&other)?, "untouched");
+    assert!(!env.exists());
+    fs::remove_file(&template)?;
     symlink(&other, &env)?;
     assert!(!install(Path::new(EXE), root)?.status.success());
     assert!(env.is_symlink());
