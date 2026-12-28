@@ -9,6 +9,7 @@ Type=exec
 ExecStart=/usr/local/bin/smsbridge
 EnvironmentFile=/etc/smsbridge.env
 User=smsbridge
+DynamicUser=yes
 SupplementaryGroups=dialout
 StandardOutput=null
 StandardError=null

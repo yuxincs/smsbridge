@@ -1229,6 +1229,7 @@ dependencies = [
  "libtest-mimic",
  "log",
  "reqwest",
+ "rustix",
  "serde",
  "serde_json",
  "serial-codec",

@@ -1,4 +1,6 @@
 //! Check startup behavior by launching the real binary.
+#[cfg(target_os = "linux")]
+mod install;
 mod trace;
 
 use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt, process::Stdio, time::Duration};
@@ -104,5 +106,33 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
             assert!(!stderr.contains(secret), "webhook details leaked to stderr");
         }
     }
+    Ok(())
+}
+
+#[test]
+fn handles_install_as_a_standalone_flag_only() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (args, success, expected) in [
+        (&["--help"][..], true, "--install"),
+        (&["--install", "extra"][..], false, "unexpected arguments"),
+        #[cfg(not(target_os = "linux"))]
+        (&["--install"][..], false, "requires Linux"),
+    ] {
+        let mut child = trace::spawn(None, |cmd| {
+            cmd.args(args)
+                .env("DESTDIR", dir.path())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
+        })?;
+        let output = child.wait(Duration::from_secs(5))?;
+        assert_eq!(output.status.success(), success);
+        let message = if success {
+            output.stdout
+        } else {
+            output.stderr
+        };
+        assert!(String::from_utf8(message)?.contains(expected));
+    }
+    assert!(dir.path().read_dir()?.next().is_none());
     Ok(())
 }

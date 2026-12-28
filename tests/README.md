@@ -1,16 +1,20 @@
 # End-to-end tests
 
-Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI tests](cli.rs) check configuration errors and the HTTP startup warning. The [scenario runner](e2e.rs) connects each process to its own pseudo-terminal and loopback HTTP server. It gives the bridge an empty, read-only working directory and checks that it stays empty. No real modem or webhook is needed.
+Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI tests](cli.rs) check configuration errors, the HTTP startup warning and command-line options. The [scenario runner](e2e.rs) connects each process to its own pseudo-terminal and loopback HTTP server. It gives the bridge an empty, read-only working directory and checks that it stays empty. No real modem or webhook is needed.
 
 ## Linux storage checks
 
-On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check every launch, including CLI failures and restarts. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
+On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check every launch of the bridge, including CLI failures and restarts. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
 
 Linux tests require kernel 5.3 or newer, a mounted `/proc` and permission to trace child processes. A missing or blocked tracer fails the tests. No external tracing tool is required. Cargo includes the crate only as a development dependency. A normal `cargo build --release --locked` builds just the bridge and its runtime dependencies.
 
 The check rejects writable file opens, file and metadata changes, and shared writable file mappings. Even failed attempts and temporary files removed before exit count. The simulated serial port, sockets, pipes, event counters and `/dev/null` remain usable. A [CLI test](cli.rs) redirects a startup error to a read-only file and verifies that the failed write is detected.
 
 This checks the system calls exercised during the suite. It cannot measure unrelated OS writes or prevent storage access in production.
+
+## Linux installer checks
+
+The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary directory. This stages the installation without root privileges or a call to the host's systemd. Only these deliberate installation writes run outside the storage audit. The tests check file modes, embedded contents, privacy, refusal of unsafe configuration files and preservation of settings when reinstalling from the installed binary.
 
 ## Add a scenario
 

@@ -1,6 +1,8 @@
 //! One owner of the serial port and one independent webhook worker.
 mod config;
 mod delivery;
+#[cfg(target_os = "linux")]
+mod install;
 mod modem;
 mod queue;
 mod sms;
@@ -9,9 +11,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
-use std::thread;
+use std::{env, thread};
 
-use anyhow::Result;
+use anyhow::{Result, bail, ensure};
 use signal_hook::{
     consts::{SIGINT, SIGTERM},
     flag,
@@ -19,6 +21,21 @@ use signal_hook::{
 
 use config::Config;
 use queue::Queue;
+
+const HELP: &str = "\
+Usage: smsbridge [--help | --version | --install]
+
+Forward incoming modem SMS to a JSON webhook. Configure with environment variables.
+
+--install  Install the binary, systemd unit and initial /etc/smsbridge.env on Linux.
+           Run as root. Does not enable or start the service.
+           For offline staging only, set DESTDIR to an existing absolute directory.
+
+SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint
+SMSBRIDGE_SERIAL_PORT            Serial device (default /dev/ttyUSB2)
+SMSBRIDGE_BAUD_RATE              Baud rate (default 115200)
+SMSBRIDGE_MULTIPART_TIMEOUT_SECS Seconds to wait for missing segments (default 300)
+SMSBRIDGE_HEALTH_INTERVAL_SECS   Heartbeat interval (default 300, 0 disables)";
 
 // Also terminate the other loop if a thread fails or unwinds.
 struct StopOnExit<'a>(&'a AtomicBool);
@@ -29,9 +46,25 @@ impl Drop for StopOnExit<'_> {
 }
 
 fn main() -> Result<()> {
-    let Some(config) = Config::read()? else {
-        return Ok(());
+    let mut args = env::args_os().skip(1);
+    let Some(arg) = args.next() else {
+        return run();
     };
+    ensure!(args.next().is_none(), "unexpected arguments, see --help");
+    match arg.to_str() {
+        Some("--help" | "-h") => println!("{HELP}"),
+        Some("--version" | "-V") => println!("smsbridge {}", env!("CARGO_PKG_VERSION")),
+        #[cfg(target_os = "linux")]
+        Some("--install") => return install::run(),
+        #[cfg(not(target_os = "linux"))]
+        Some("--install") => bail!("--install requires Linux with systemd"),
+        _ => bail!("unexpected argument, see --help"),
+    }
+    Ok(())
+}
+
+fn run() -> Result<()> {
+    let config = Config::read()?;
     env_logger::Builder::new()
         .filter_module("smsbridge", log::LevelFilter::Info)
         .init();

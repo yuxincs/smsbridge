@@ -37,33 +37,39 @@ rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
 cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
 ```
 
-Copy `target/<target-triple>/release/smsbridge` and the `deploy/` directory to the board. The static Linux binary includes TLS support. A native build on the board works too.
+Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd unit](deploy/smsbridge.service) and [configuration template](deploy/smsbridge.env.example). A native build on the board works too.
 
-For a first install on Debian or Armbian with systemd, run these commands from the directory containing `smsbridge` and `deploy/`. Create the service account once. It needs no home or writable data directory.
+On Debian or Armbian running systemd, install from the directory containing the binary.
 
 ```sh
-getent passwd smsbridge >/dev/null || sudo useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin smsbridge
-sudo install -m 0755 smsbridge /usr/local/bin/smsbridge
-sudo install -m 0644 deploy/smsbridge.service /etc/systemd/system/smsbridge.service
-sudo install -m 0600 deploy/smsbridge.env.example /etc/smsbridge.env
+sudo ./smsbridge --install
 sudoedit /etc/smsbridge.env
 ```
 
-Fill in `SMSBRIDGE_WEBHOOK_URL` before starting. Use the final destination URL, preferably HTTPS. For plain HTTP, the bridge warns once on startup without printing the URL. The warning is visible in the foreground. The supplied systemd service discards it.
+`--install` installs `/usr/local/bin/smsbridge` and `/etc/systemd/system/smsbridge.service`, creates a root-only `/etc/smsbridge.env` (mode `0600`) if missing, and reloads systemd. The unit uses [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=), so systemd provides the unprivileged `smsbridge` account. Installation is the only mode that writes files. It leaves the current service state unchanged.
 
-Set `SMSBRIDGE_SERIAL_PORT` to the AT interface, ideally via `/dev/serial/by-id/`. The default is `/dev/ttyUSB2` at 115200 baud. The service uses the `dialout` group. Check the device's group with `ls -l /dev/ttyUSB2` and adjust `SupplementaryGroups` if needed.
+### Configure and start
+
+systemd reads [`EnvironmentFile=/etc/smsbridge.env`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=) each time it starts the bridge. Put one `NAME=value` per line without `export`. The installer leaves shell settings out of the file. Keep the webhook URL out of the public unit file and command line. The private file restricts access on disk, but the URL is still present in the process environment.
+
+Set `SMSBRIDGE_WEBHOOK_URL` to the final endpoint, preferably HTTPS. For plain HTTP, the bridge warns once on startup without printing the URL. The warning is visible in the foreground. The supplied systemd service discards it.
+
+Set `SMSBRIDGE_SERIAL_PORT` to the AT interface, ideally via `/dev/serial/by-id/`. The default is `/dev/ttyUSB2` at 115200 baud. The service uses the `dialout` group. Check the device's group with `ls -l /dev/ttyUSB2`. Use `sudo systemctl edit smsbridge.service` for local overrides such as `SupplementaryGroups`.
+
+Check the destination and port before starting. The bridge processes SMS already on the modem and deletes each message after successful delivery.
 
 ```sh
-sudo systemctl daemon-reload
 sudo systemctl enable --now smsbridge.service
 sudo systemctl status smsbridge.service
 ```
+
+After editing the environment file, run `sudo systemctl restart smsbridge.service`. To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart the service. Reinstalling replaces the executable and unit, preserves the private environment file and leaves systemd drop-ins intact.
 
 The [service](deploy/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders and webhook URLs.
 
 ### Upgrade from 0.1.0
 
-Let the old service deliver its SQLite backlog before upgrading. Check that both `outbox` and `parts` are empty because that release could delete SMS from the modem before forwarding. Stop the old service, create the service account as above and replace the executable and unit. Keep the existing `/etc/smsbridge.env` and remove its obsolete `SMSBRIDGE_DATABASE` setting. Reload systemd and start the new unit. Version 0.2.0 ignores that setting and leaves any old database untouched.
+Let the old service deliver its SQLite backlog before upgrading. Check that both `outbox` and `parts` are empty because that release could delete SMS from the modem before forwarding. Stop the old service and remove the obsolete `SMSBRIDGE_DATABASE` setting from `/etc/smsbridge.env`. Run `sudo ./smsbridge --install` with the new binary and start the service. Version 0.2.0 ignores that setting and leaves any old database untouched.
 
 ## Webhook contract
 

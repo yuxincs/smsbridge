@@ -3,17 +3,6 @@ use std::{env, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 
-const HELP: &str = "\
-Usage: smsbridge [--help | --version]
-
-Forward incoming modem SMS to a JSON webhook. Configure with environment variables.
-
-SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint
-SMSBRIDGE_SERIAL_PORT            Serial device (default /dev/ttyUSB2)
-SMSBRIDGE_BAUD_RATE              Baud rate (default 115200)
-SMSBRIDGE_MULTIPART_TIMEOUT_SECS Seconds to wait for missing segments (default 300)
-SMSBRIDGE_HEALTH_INTERVAL_SECS   Heartbeat interval (default 300, 0 disables)";
-
 pub struct Config {
     pub webhook: Url,
     pub port: String,
@@ -23,19 +12,7 @@ pub struct Config {
 }
 
 impl Config {
-    pub fn read() -> Result<Option<Self>> {
-        let mut args = env::args_os().skip(1);
-        if let Some(arg) = args.next() {
-            ensure!(args.next().is_none(), "unexpected arguments, see --help");
-            if arg == "--help" || arg == "-h" {
-                println!("{HELP}");
-            } else if arg == "--version" || arg == "-V" {
-                println!("smsbridge {}", env!("CARGO_PKG_VERSION"));
-            } else {
-                bail!("unexpected argument, see --help");
-            }
-            return Ok(None);
-        }
+    pub fn read() -> Result<Self> {
         // env::var's NotUnicode error includes the secret URL in its error chain.
         let webhook = env::var_os("SMSBRIDGE_WEBHOOK_URL")
             .context("set SMSBRIDGE_WEBHOOK_URL to the destination URL")?;
@@ -56,13 +33,13 @@ impl Config {
         let timeout = number("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", "300")?;
         ensure!(timeout > 0, "multipart timeout must be positive");
         let interval = number("SMSBRIDGE_HEALTH_INTERVAL_SECS", "300")?;
-        Ok(Some(Self {
+        Ok(Self {
             webhook,
             port: setting("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB2")?,
             baud,
             multipart_timeout: Duration::from_secs(timeout.into()),
             health_interval: Duration::from_secs(interval.into()),
-        }))
+        })
     }
 }
 
