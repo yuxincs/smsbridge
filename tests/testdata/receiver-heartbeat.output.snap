@@ -1,0 +1,15 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/receiver-heartbeat.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "path": "/sms",
+    "payload": {
+      "health": "ok",
+      "receiver": "office"
+    }
+  }
+]

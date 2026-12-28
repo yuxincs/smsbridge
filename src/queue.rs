@@ -53,16 +53,23 @@ impl Batch {
         }
     }
 
-    fn delivery(mut self, now: Instant) -> Result<Delivery> {
+    fn delivery(mut self, now: Instant, receiver: Option<&str>) -> Result<Delivery> {
         // A restart may change the scan order or even the storage indexes.
         // Use the same key whenever the same set of raw PDUs is replayed.
         self.sources.sort_unstable();
         let mut hash = Sha256::new();
+        // Two SIMs may receive byte-identical PDUs. Keep the original key
+        // for single-modem installations without a configured receiver.
+        if let Some(receiver) = receiver {
+            hash.update(b"smsbridge/receiver\0");
+            hash.update(receiver.as_bytes());
+            hash.update([0]);
+        }
         for digest in &self.sources {
             hash.update(digest);
         }
         Ok(Delivery {
-            body: sms::payload(&self.parts)?.to_string(),
+            body: sms::payload(&self.parts, receiver)?.to_string(),
             key: format!("{:x}", hash.finalize()),
             attempts: 0,
             due: now,
@@ -73,6 +80,7 @@ impl Batch {
 
 #[derive(Default)]
 struct State {
+    receiver: Option<String>,
     // An entry remains pending through assembly, HTTP requests and retries.
     pending: HashSet<Fingerprint>,
     slots: HashMap<Slot, Fingerprint>,
@@ -111,7 +119,8 @@ impl State {
                 parts: vec![part],
                 sources: vec![digest],
             };
-            self.outbox.push_back(single.delivery(now)?);
+            self.outbox
+                .push_back(single.delivery(now, self.receiver.as_deref())?);
             return Ok(());
         };
         let group = Group {
@@ -133,13 +142,15 @@ impl State {
                 return Ok(());
             }
             log::warn!("multipart reference reused, forwarding earlier available parts");
-            self.outbox.push_back(batch.delivery(now)?);
+            self.outbox
+                .push_back(batch.delivery(now, self.receiver.as_deref())?);
             batch = Batch::new(now);
         }
         batch.parts.push(part);
         batch.sources.push(digest);
         if batch.parts.len() == usize::from(c.total) {
-            self.outbox.push_back(batch.delivery(now)?);
+            self.outbox
+                .push_back(batch.delivery(now, self.receiver.as_deref())?);
         } else {
             self.groups.insert(group, batch);
         }
@@ -178,9 +189,12 @@ impl Inbox for Queue {
 }
 
 impl Queue {
-    pub fn new(timeout: Duration) -> Self {
+    pub fn new(timeout: Duration, receiver: Option<String>) -> Self {
         Self {
-            state: Mutex::default(),
+            state: Mutex::new(State {
+                receiver,
+                ..State::default()
+            }),
             changed: Condvar::new(),
             timeout,
         }
@@ -203,12 +217,17 @@ impl Queue {
 
     pub fn next(&self, now: Instant) -> Result<Option<Delivery>> {
         let mut state = self.state.lock().unwrap();
-        let State { groups, outbox, .. } = &mut *state;
+        let State {
+            groups,
+            outbox,
+            receiver,
+            ..
+        } = &mut *state;
         for (_, batch) in
             groups.extract_if(|_, batch| now.duration_since(batch.first_seen) >= self.timeout)
         {
             log::warn!("multipart SMS timed out, forwarding available parts");
-            outbox.push_back(batch.delivery(now)?);
+            outbox.push_back(batch.delivery(now, receiver.as_deref())?);
         }
         Ok(outbox
             .iter()

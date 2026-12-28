@@ -7,7 +7,8 @@ use crate::TIMEOUT;
 
 pub struct Webhook {
     server: Server,
-    held: Option<Request>,
+    // A second modem can deliver while the first waits for a response.
+    held: Vec<Request>,
     pub events: Vec<Value>,
 }
 
@@ -16,7 +17,7 @@ impl Webhook {
         let server = Server::http("127.0.0.1:0").map_err(anyhow::Error::from_boxed)?;
         Ok(Self {
             server,
-            held: None,
+            held: vec![],
             events: vec![],
         })
     }
@@ -26,7 +27,6 @@ impl Webhook {
     }
 
     pub fn receive(&mut self) -> Result<()> {
-        self.check_complete()?;
         let mut request = self
             .server
             .recv_timeout(TIMEOUT)?
@@ -53,7 +53,7 @@ impl Webhook {
             event["idempotency_key"] = Value::from(key.value.as_str());
         }
         self.events.push(event);
-        self.held = Some(request);
+        self.held.push(request);
         Ok(())
     }
 
@@ -64,14 +64,14 @@ impl Webhook {
         );
         let request = self
             .held
-            .take()
+            .pop()
             .context("no webhook waiting for a response")?;
         request.respond(Response::empty(status))?;
         Ok(())
     }
 
     pub fn check_complete(&self) -> Result<()> {
-        ensure!(self.held.is_none(), "missing response for held webhook");
+        ensure!(self.held.is_empty(), "missing response for held webhook");
         Ok(())
     }
 

@@ -67,13 +67,14 @@ impl Segment {
 }
 
 /// Build the webhook body for a single SMS or a complete or expired group.
-pub fn payload(parts: &[Segment]) -> Result<Value> {
+pub fn payload(parts: &[Segment], receiver: Option<&str>) -> Result<Value> {
     let first = parts.first().context("empty SMS group")?;
     let Some(group) = first.concat else {
         ensure!(parts.len() == 1, "unexpected additional SMS parts");
         return Ok(json!({
             "date": first.date,
             "sender": first.sender,
+            "receiver": receiver,
             "content": first.render(&first.payload),
             "partial": false,
         }));
@@ -124,6 +125,7 @@ pub fn payload(parts: &[Segment]) -> Result<Value> {
     Ok(json!({
         "date": date,
         "sender": first.sender,
+        "receiver": receiver,
         "content": content,
         "multipart": {
             "reference": format!("{}-{}", group.reference, group.total),

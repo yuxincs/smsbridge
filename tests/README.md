@@ -1,6 +1,6 @@
 # End-to-end tests
 
-Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI tests](cli.rs) check configuration errors, the HTTP startup warning and command-line options. The [scenario runner](e2e.rs) connects each process to its own pseudo-terminal and loopback HTTP server. It gives the bridge an empty, read-only working directory and checks that it stays empty. No real modem or webhook is needed.
+Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI tests](cli.rs) check configuration errors, the HTTP startup warning and command-line options. The [scenario runner](e2e.rs) connects each process to a separate pseudo-terminal. All modems in a scenario share a loopback HTTP server. It gives the bridge an empty, read-only working directory and checks that it stays empty. No real modem or webhook is needed.
 
 ## Linux storage checks
 
@@ -52,10 +52,15 @@ Commit the input and accepted snapshot together. The CLI is optional for normal 
 
 ## Script format
 
-The input object contains a `steps` array. The runner handles modem initialization through `AT+CNMI` and reports a single SIM store (`SM`) by default. A message object contains a numeric `slot` and the complete hex `pdu`, including the SMSC length byte.
+The input object contains a `steps` array. By default one process runs with no configured receiver. Supply `"receivers": ["+12025550101", "+12025550102"]` alongside `steps` to start two processes. The [multiple devices scenario](testdata/multiple-devices.input.json) delivers the same PDU from the same slot on both modems while one webhook response is pending.
+
+Modem steps start on device 1. Webhook steps operate on the shared HTTP server. When several requests are held, `respond` answers the most recent one first.
+
+The runner handles modem initialization through `AT+CNMI` and reports a single SIM store (`SM`) by default. A message object contains a numeric `slot` and the complete hex `pdu`, including the SMSC length byte.
 
 | Step                                                   | What the mock does                                                                                          |
 | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
+| `{"device": 2}`                                        | Select the second modem for subsequent serial operations and restarts.                                      |
 | `{"scan": []}`                                         | Answer the inbox scan. Supply message objects in the array to list SMS and answer each subsequent read.     |
 | `{"notify": {"slot": 1, "pdu": "…"}}`                  | Send a new-SMS notification for the SIM and answer the read.                                                |
 | `{"read": {"slot": 1, "pdu": "…"}}`                    | Answer a read without sending a notification.                                                               |
@@ -65,7 +70,7 @@ The input object contains a `steps` array. The runner handles modem initializati
 | `{"webhook": 200}`                                     | Record the next HTTP request and respond with the specified status.                                         |
 | `"hold_webhook"` and `{"respond": 204}`                | Record a request and delay the response until the second step.                                              |
 | `"quiet"`                                              | Check for 350 ms that the bridge sends no commands or new requests. The runner also checks this at the end. |
-| `"restart"`                                            | Stop the bridge and start a new process with fresh storage. Script the next modem scan explicitly.          |
+| `"restart"`                                            | Restart the selected bridge with fresh storage. Script the next modem scan explicitly.                      |
 
 Set `manual_storage` to `true` to script the storage queries yourself, `heartbeat` to `true` to enable health reports, or `multipart_timeout_secs` to shorten the real assembly timeout. These optional fields sit alongside `steps`.
 

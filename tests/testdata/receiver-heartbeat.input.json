@@ -1,0 +1,5 @@
+{
+  "receivers": ["office"],
+  "heartbeat": true,
+  "steps": [{ "scan": [] }, { "webhook": 200 }]
+}

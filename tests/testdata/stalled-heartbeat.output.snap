@@ -19,6 +19,7 @@ input_file: tests/testdata/stalled-heartbeat.input.json
       "content": "Code 123456",
       "date": "2026-12-25T12:34:56+00:00",
       "partial": false,
+      "receiver": null,
       "sender": "+15550102034"
     }
   }

@@ -21,6 +21,7 @@ input_file: tests/testdata/chinese-traditional-multipart.input.json
         ],
         "reference": "82-2"
       },
+      "receiver": null,
       "sender": "12345"
     }
   }

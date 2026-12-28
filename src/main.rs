@@ -35,6 +35,7 @@ Forward incoming modem SMS to a JSON webhook. Configure with environment variabl
 
 SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint
 SMSBRIDGE_SERIAL_PORT            Serial device (default /dev/ttyUSB2)
+SMSBRIDGE_RECEIVER               Receiving phone number or label for this modem
 SMSBRIDGE_BAUD_RATE              Baud rate (default 115200)
 SMSBRIDGE_MULTIPART_TIMEOUT_SECS Seconds to wait for missing segments (default 300)
 SMSBRIDGE_HEALTH_INTERVAL_SECS   Heartbeat interval (default 300, 0 disables)";
@@ -80,7 +81,7 @@ fn run() -> Result<()> {
     flag::register(SIGINT, stop.clone())?;
     flag::register(SIGTERM, stop.clone())?;
     let ready = AtomicBool::new(false);
-    let queue = Queue::new(config.multipart_timeout);
+    let queue = Queue::new(config.multipart_timeout, config.receiver.clone());
 
     thread::scope(|scope| {
         let sender = scope.spawn(|| {

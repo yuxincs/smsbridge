@@ -1,0 +1,31 @@
+---
+source: tests/e2e.rs
+expression: deliveries
+input_file: tests/testdata/multiple-devices.input.json
+---
+[
+  {
+    "destination": "webhook",
+    "idempotency_key": "e96ea0c60a240c31db54a0553dac93e523bc04427fc13d8a15af94d7156e091b",
+    "path": "/sms",
+    "payload": {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": "+12025550102",
+      "sender": "+15550102034"
+    }
+  },
+  {
+    "destination": "webhook",
+    "idempotency_key": "9fa276795c4153013ec27ada096cf6ff8e6d2cfa902809d815ccd0f86af2b635",
+    "path": "/sms",
+    "payload": {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": "+12025550101",
+      "sender": "+15550102034"
+    }
+  }
+]

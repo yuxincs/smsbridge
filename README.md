@@ -1,13 +1,13 @@
 # smsbridge
 
-Forwards incoming SMS from a SIMCom A7670 to a JSON webhook. The Rust service listens for `+CMTI` in PDU mode and checks modem storage at startup and every minute.
+Forwards incoming SMS from one or more SIMCom A7670 modems to JSON webhooks. Run one process per modem, each with its own serial port, in-memory queue and delivery worker. The Rust service listens for `+CMTI` in PDU mode and checks modem storage at startup and every minute.
 
 ## Storage and recovery
 
 The bridge keeps SMS parts, retry timers and pending webhooks in RAM. It creates no database, lock file, temporary files or application logs on disk. The modem or SIM keeps the original SMS until the webhook returns HTTP 2xx. The bridge then re-reads each slot and checks that the PDU still matches before requesting deletion.
 
 - After a restart, the bridge rescans both unread and already-read SMS and rebuilds the queue. The retry count and multipart timer start over. Recovery depends on the modem retaining the originals.
-- During a prolonged outage the modem inbox can fill, which may prevent further reception. The bridge limits pending work to 2,048 segments and leaves excess messages on the modem for later scans.
+- During a prolonged outage the modem inbox can fill, which may prevent further reception. The bridge limits pending work to 2,048 segments per modem and leaves excess messages on the modem for later scans.
 - Keep a single reader on the AT port. Starting the bridge processes existing incoming messages. Only a complete, successfully decoded SMS-DELIVER is eligible for deletion.
 
 ## Run
@@ -58,6 +58,8 @@ Set `SMSBRIDGE_WEBHOOK_URL` to the final endpoint, preferably HTTPS. For plain H
 
 Set `SMSBRIDGE_SERIAL_PORT` to the AT interface, ideally via `/dev/serial/by-id/`. The default is `/dev/ttyUSB2` at 115200 baud. The service uses the `dialout` group. Check the device's group with `ls -l /dev/ttyUSB2`. Use `sudo systemctl edit smsbridge.service` for local overrides such as `SupplementaryGroups`.
 
+Set `SMSBRIDGE_RECEIVER` to the SIM's phone number or a stable label. The bridge uses this value as configured. If omitted for a single modem, SMS payloads include `"receiver": null`.
+
 Check the destination and port before starting. The bridge processes SMS already on the modem and deletes each message after successful delivery.
 
 ```sh
@@ -67,7 +69,7 @@ sudo systemctl status smsbridge.service
 
 After editing the environment file, run `sudo systemctl restart smsbridge.service`. To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart the service. Reinstalling replaces the executable and unit, preserves the private environment file and leaves systemd drop-ins intact.
 
-The [service](src/install/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders and webhook URLs.
+The [service](src/install/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders, receivers and webhook URLs.
 
 ### Upgrade from 0.1.0
 
@@ -75,12 +77,15 @@ Let the old service deliver its SQLite backlog before upgrading. Check that both
 
 ## Webhook contract
 
-Each SMS is a JSON POST with an `Idempotency-Key` header derived from the original PDUs. The key stays the same for the same set of segments across retries, restarts and scan order changes. The receiver should record that key and return a 2xx response after accepting the message. A lost response can cause another POST of the same payload. A restart partway through deleting a multipart message can leave a subset of segments that later produce a partial message with a different key. Redirects are disabled. Other failures retry after 5, 10, 20, 40, 80, 160 and then 300 seconds until accepted.
+Each SMS is a JSON POST. The `receiver` field identifies which SIM received it. The `Idempotency-Key` header combines the configured receiver and the original PDUs, so identical messages delivered to different receivers have distinct keys. The key stays the same across retries, restarts and changes in scan order or slot numbers. Leaving `SMSBRIDGE_RECEIVER` unset preserves the original PDU-only keys. Adding or changing it changes the keys for pending messages, so let the queue drain first.
+
+The webhook should record that key and return a 2xx response after accepting the message. A lost response can cause another POST of the same payload. A restart partway through deleting a multipart message can leave a subset of segments that later produce a partial message with a different key. Redirects are disabled. Other failures retry after 5, 10, 20, 40, 80, 160 and then 300 seconds until accepted.
 
 ```json
 {
   "date": "2026-12-25T12:34:56+00:00",
   "sender": "+15550102034",
+  "receiver": "+12025550101",
   "content": "Code 123456",
   "partial": false
 }
@@ -92,6 +97,7 @@ For multipart SMS, `multipart` replaces `partial`. The default timeout is five m
 {
   "date": "2026-12-25T12:34:56+00:00",
   "sender": "+15550102034",
+  "receiver": "+12025550101",
   "content": "Hello <MISSING PART #2>",
   "multipart": {
     "reference": "42-2",
@@ -103,6 +109,8 @@ For multipart SMS, `multipart` replaces `partial`. The default timeout is five m
 }
 ```
 
-The decoder supports GSM 7-bit and Unicode, including characters split across consecutive segments. Binary payloads use uppercase hex. An invalid service-center timestamp yields `null`. The bridge sends `{"health":"ok"}` when the modem is ready and then every five minutes while idle. Heartbeats have no idempotency key and are never queued. Set `SMSBRIDGE_HEALTH_INTERVAL_SECS=0` to disable them.
+The decoder supports GSM 7-bit and Unicode, including characters split across consecutive segments. Binary payloads use uppercase hex. An invalid service-center timestamp yields `null`.
+
+The bridge sends a heartbeat when the modem is ready and then every five minutes while idle. The payload is `{"health":"ok","receiver":"+12025550101"}` when configured and `{"health":"ok"}` otherwise. Heartbeats have no idempotency key and are never queued. Set `SMSBRIDGE_HEALTH_INTERVAL_SECS=0` to disable them.
 
 The serial reader continues during HTTP requests and reconnects after device loss. If a multipart reference is reused for different content in the same segment position, the earlier partial message is queued with missing-part markers. Manage WireGuard separately if the webhook requires a tunnel.

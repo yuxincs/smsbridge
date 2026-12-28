@@ -12,6 +12,7 @@ input_file: tests/testdata/binary-without-timestamp.input.json
       "content": "00FF0A",
       "date": null,
       "partial": false,
+      "receiver": null,
       "sender": "+15550102034"
     }
   }

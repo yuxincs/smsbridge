@@ -1,4 +1,4 @@
-//! Each pair in tests/testdata runs the compiled bridge in a fresh process.
+//! Each scenario runs a fresh bridge process for each simulated modem.
 mod device;
 mod trace;
 mod webhook;
@@ -20,6 +20,8 @@ const TEST_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testdata
 #[serde(deny_unknown_fields)]
 struct Script {
     #[serde(default)]
+    receivers: Vec<String>,
+    #[serde(default)]
     heartbeat: bool,
     #[serde(default)]
     manual_storage: bool,
@@ -30,6 +32,7 @@ struct Script {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 enum Step {
+    Device(usize),
     Scan(Vec<Sms>),
     Notify(Sms),
     Read(Sms),
@@ -46,9 +49,25 @@ enum Step {
 fn run(script: Script) -> Result<Vec<Value>> {
     ensure!(!script.steps.is_empty(), "empty device script");
     let mut hook = Webhook::new()?;
-    let mut bridge = Bridge::start(&script, &hook.url())?;
+    let url = hook.url();
+    let start = |index| {
+        Bridge::start(
+            &script,
+            &url,
+            script.receivers.get(index).map(String::as_str),
+        )
+    };
+    let count = script.receivers.len().max(1);
+    let mut devices = (0..count).map(start).collect::<Result<Vec<_>>>()?;
+    let mut selected = 0;
     for (index, step) in script.steps.iter().enumerate() {
+        let bridge = &mut devices[selected];
         let result = (|| match step {
+            Step::Device(number) => {
+                ensure!((1..=count).contains(number), "unknown modem {number}");
+                selected = number - 1;
+                Ok(())
+            }
             Step::Scan(messages) => bridge.scan(messages),
             Step::Notify(sms) => bridge.notify(sms),
             Step::Read(sms) => bridge.read(sms),
@@ -71,16 +90,17 @@ fn run(script: Script) -> Result<Vec<Value>> {
             Step::Restart => {
                 hook.check_complete()?;
                 bridge.stop()?;
-                bridge = Bridge::start(&script, &hook.url())?;
+                *bridge = start(selected)?;
                 Ok(())
             }
         })();
         result.with_context(|| format!("step {}: {step:?}", index + 1))?;
     }
     hook.check_complete()?;
-    bridge.quiet()?;
-    hook.quiet()?;
-    bridge.stop()?;
+    for bridge in &mut devices {
+        bridge.quiet()?;
+        bridge.stop()?;
+    }
     hook.quiet()?;
     Ok(hook.events)
 }

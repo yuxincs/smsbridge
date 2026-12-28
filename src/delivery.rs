@@ -35,6 +35,10 @@ pub fn run(config: &Config, queue: &Queue, stop: &AtomicBool, ready: &AtomicBool
         .redirect(Policy::none())
         .timeout(Duration::from_secs(10))
         .build()?;
+    let mut health = serde_json::json!({"health": "ok"});
+    if let Some(receiver) = &config.receiver {
+        health["receiver"] = receiver.as_str().into();
+    }
     let mut heartbeat = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
@@ -58,7 +62,7 @@ pub fn run(config: &Config, queue: &Queue, stop: &AtomicBool, ready: &AtomicBool
             && ready.load(Ordering::Relaxed)
             && Instant::now() >= heartbeat
         {
-            if let Err(error) = post(&client, &config.webhook, r#"{"health":"ok"}"#.into(), None) {
+            if let Err(error) = post(&client, &config.webhook, health.to_string(), None) {
                 warn!("heartbeat failed ({error})");
             }
             heartbeat = Instant::now() + config.health_interval;

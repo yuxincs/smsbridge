@@ -21,6 +21,7 @@ input_file: tests/testdata/multipart-split-emoji.input.json
         ],
         "reference": "1025-2"
       },
+      "receiver": null,
       "sender": "+15550102034"
     }
   }

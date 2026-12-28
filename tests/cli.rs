@@ -15,6 +15,9 @@ fn refuses_unsafe_configuration_before_opening_the_modem() -> Result<()> {
         ("SMSBRIDGE_WEBHOOK_URL", "file:///sms"),
         ("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", "0"),
         ("SMSBRIDGE_BAUD_RATE", "not-a-number"),
+        ("SMSBRIDGE_SERIAL_PORT", ""),
+        ("SMSBRIDGE_RECEIVER", ""),
+        ("SMSBRIDGE_RECEIVER", "   "),
     ] {
         let stderr = startup_error(key, value)?;
         assert!(!stderr.contains("private-token"));
@@ -31,6 +34,14 @@ fn rejects_non_utf8_webhook_without_printing_its_value() -> Result<()> {
     }
     assert!(stderr.contains("SMSBRIDGE_WEBHOOK_URL"));
     assert!(stderr.contains("UTF-8"));
+    Ok(())
+}
+
+#[test]
+fn rejects_invalid_receiver_without_printing_it() -> Result<()> {
+    let stderr = startup_error("SMSBRIDGE_RECEIVER", OsStr::from_bytes(b"+12025550101\xff"))?;
+    assert!(stderr.contains("SMSBRIDGE_RECEIVER"));
+    assert!(!stderr.contains("12025550101"));
     Ok(())
 }
 
@@ -84,6 +95,7 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
                 "SMSBRIDGE_WEBHOOK_URL",
                 format!("{scheme}://127.0.0.1:1/private-path?token=private-query"),
             )
+            .env("SMSBRIDGE_RECEIVER", "+12025550101")
             .stderr(Stdio::piped());
             #[cfg(target_os = "macos")]
             cmd.env("SMSBRIDGE_BAUD_RATE", "0");
@@ -102,7 +114,7 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
             .lines()
             .filter(|line| line.contains("WARN") && line.contains("HTTP webhook"));
         assert_eq!(warnings.count(), expected, "{scheme} startup warnings");
-        for secret in ["127.0.0.1", "private-path", "private-query"] {
+        for secret in ["127.0.0.1", "private-path", "private-query", "12025550101"] {
             assert!(!stderr.contains(secret), "webhook details leaked to stderr");
         }
     }

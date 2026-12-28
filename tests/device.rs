@@ -46,7 +46,7 @@ pub struct Bridge {
 }
 
 impl Bridge {
-    pub fn start(script: &Script, url: &str) -> Result<Self> {
+    pub fn start(script: &Script, url: &str, receiver: Option<&str>) -> Result<Self> {
         let cwd = tempfile::tempdir()?;
         fs::set_permissions(cwd.path(), fs::Permissions::from_mode(0o500))?;
         // On macOS, TTYPort::pair uses ptsname, which shares a static buffer.
@@ -70,6 +70,9 @@ impl Bridge {
                 .env("SMSBRIDGE_WEBHOOK_URL", url)
                 .stdout(Stdio::null())
                 .stderr(Stdio::null());
+            if let Some(receiver) = receiver {
+                cmd.env("SMSBRIDGE_RECEIVER", receiver);
+            }
             if let Some(timeout) = script.multipart_timeout_secs {
                 cmd.env("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", timeout.to_string());
             }

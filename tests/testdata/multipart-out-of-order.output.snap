@@ -21,6 +21,7 @@ input_file: tests/testdata/multipart-out-of-order.input.json
         ],
         "reference": "42-2"
       },
+      "receiver": null,
       "sender": "+15550102034"
     }
   }

@@ -6,7 +6,7 @@ input_file: tests/testdata/multipart-restart.input.json
 [
   {
     "destination": "webhook",
-    "idempotency_key": "e5bf51ff64e5cbf6f989bfa61a8f9c9578c4ed1e4c4bca266cd77ed51260c67d",
+    "idempotency_key": "6a3c7d86971b984e7f98045af160c28e170c2544976082584ac85bf2892bc210",
     "path": "/sms",
     "payload": {
       "content": "验证码 1234",
@@ -21,12 +21,13 @@ input_file: tests/testdata/multipart-restart.input.json
         ],
         "reference": "4096-2"
       },
+      "receiver": "+12025550101",
       "sender": "+15550102034"
     }
   },
   {
     "destination": "webhook",
-    "idempotency_key": "e5bf51ff64e5cbf6f989bfa61a8f9c9578c4ed1e4c4bca266cd77ed51260c67d",
+    "idempotency_key": "6a3c7d86971b984e7f98045af160c28e170c2544976082584ac85bf2892bc210",
     "path": "/sms",
     "payload": {
       "content": "验证码 1234",
@@ -41,6 +42,7 @@ input_file: tests/testdata/multipart-restart.input.json
         ],
         "reference": "4096-2"
       },
+      "receiver": "+12025550101",
       "sender": "+15550102034"
     }
   }

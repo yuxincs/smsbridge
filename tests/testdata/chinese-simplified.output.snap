@@ -12,6 +12,7 @@ input_file: tests/testdata/chinese-simplified.input.json
       "content": "【城市图书馆】您预约的《星空观测指南》已到馆，请于12月28日前凭借阅证到一楼服务台取书。若您无法按时领取，请在读者中心取消预约。感谢配合！",
       "date": "2026-12-25T12:34:56+08:00",
       "partial": false,
+      "receiver": null,
       "sender": "10690000"
     }
   }

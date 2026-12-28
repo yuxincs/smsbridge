@@ -6,6 +6,7 @@ use reqwest::Url;
 pub struct Config {
     pub webhook: Url,
     pub port: String,
+    pub receiver: Option<String>,
     pub baud: u32,
     pub multipart_timeout: Duration,
     pub health_interval: Duration,
@@ -36,6 +37,7 @@ impl Config {
         Ok(Self {
             webhook,
             port: setting("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB2")?,
+            receiver: optional_setting("SMSBRIDGE_RECEIVER")?,
             baud,
             multipart_timeout: Duration::from_secs(timeout.into()),
             health_interval: Duration::from_secs(interval.into()),
@@ -50,9 +52,13 @@ fn number(name: &str, default: &str) -> Result<u32> {
 }
 
 fn setting(name: &str, default: &str) -> Result<String> {
+    Ok(optional_setting(name)?.unwrap_or_else(|| default.to_owned()))
+}
+
+fn optional_setting(name: &str) -> Result<Option<String>> {
     match env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Ok(value),
-        Err(env::VarError::NotPresent) => Ok(default.to_owned()),
+        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
         _ => bail!("invalid value for {name}"),
     }
 }
