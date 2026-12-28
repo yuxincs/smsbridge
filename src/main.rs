@@ -22,14 +22,16 @@ use signal_hook::{
 use config::Config;
 use queue::Queue;
 
+const SYSTEMD_ONLY: &str = "only systemd is currently supported";
+
 const HELP: &str = "\
 Usage: smsbridge [--help | --version | --install]
 
 Forward incoming modem SMS to a JSON webhook. Configure with environment variables.
 
 --install  Install the binary, systemd unit and initial /etc/smsbridge.env on Linux.
-           Run as root. Does not enable or start the service.
-           For offline staging only, set DESTDIR to an existing absolute directory.
+           Run as root on a systemd host. Does not enable or start the service.
+           For offline installs, set DESTDIR to the root of a systemd image.
 
 SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint
 SMSBRIDGE_SERIAL_PORT            Serial device (default /dev/ttyUSB2)
@@ -57,7 +59,7 @@ fn main() -> Result<()> {
         #[cfg(target_os = "linux")]
         Some("--install") => return install::run(),
         #[cfg(not(target_os = "linux"))]
-        Some("--install") => bail!("--install requires Linux with systemd"),
+        Some("--install") => bail!(SYSTEMD_ONLY),
         _ => bail!("unexpected argument, see --help"),
     }
     Ok(())

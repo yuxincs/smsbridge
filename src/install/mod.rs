@@ -12,9 +12,15 @@ use anyhow::{Context, Result, ensure};
 use rustix::process::geteuid;
 use tempfile::NamedTempFile;
 
+use crate::SYSTEMD_ONLY;
+
 const SERVICE: &[u8] = include_bytes!("smsbridge.service");
 const TEMPLATE: &[u8] = include_bytes!("smsbridge.env.example");
-const SYSTEMCTL: &str = "/usr/bin/systemctl";
+
+fn executable(path: &Path) -> bool {
+    path.metadata()
+        .is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0)
+}
 
 pub fn run() -> Result<()> {
     // Stage an offline image without contacting the host's systemd.
@@ -26,16 +32,30 @@ pub fn run() -> Result<()> {
             root.parent().is_some(),
             "DESTDIR must be a staging directory"
         );
+        // An offline image has no runtime state in /run. Check its own manager.
+        ensure!(
+            ["usr/lib/systemd/systemd", "lib/systemd/systemd"]
+                .iter()
+                .filter_map(|path| root.join(path).canonicalize().ok())
+                .any(|path| path.starts_with(&root) && executable(&path)),
+            "{SYSTEMD_ONLY} (no systemd executable found in DESTDIR)"
+        );
         return install(&root);
     }
 
-    ensure!(geteuid().is_root(), "run --install as root with sudo");
+    // This is the same runtime check as sd_booted(3). A systemctl binary
+    // can also be installed on a host using a different init system.
     ensure!(
-        Path::new("/run/systemd/system").is_dir() && Path::new(SYSTEMCTL).is_file(),
-        "--install requires a running systemd system manager"
+        Path::new("/run/systemd/system").is_dir(),
+        "{SYSTEMD_ONLY} (no running systemd manager detected)"
     );
+    let systemctl = ["/usr/bin/systemctl", "/bin/systemctl"]
+        .into_iter()
+        .find(|path| executable(Path::new(path)))
+        .with_context(|| format!("{SYSTEMD_ONLY} (systemctl missing or not executable)"))?;
+    ensure!(geteuid().is_root(), "run --install as root with sudo");
     install(Path::new("/"))?;
-    let status = Command::new(SYSTEMCTL)
+    let status = Command::new(systemctl)
         .env_clear()
         .arg("daemon-reload")
         .status()

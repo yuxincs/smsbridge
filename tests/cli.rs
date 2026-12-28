@@ -116,7 +116,11 @@ fn handles_install_as_a_standalone_flag_only() -> Result<()> {
         (&["--help"][..], true, "--install"),
         (&["--install", "extra"][..], false, "unexpected arguments"),
         #[cfg(not(target_os = "linux"))]
-        (&["--install"][..], false, "requires Linux"),
+        (
+            &["--install"][..],
+            false,
+            "only systemd is currently supported",
+        ),
     ] {
         let mut child = trace::spawn(None, |cmd| {
             cmd.args(args)

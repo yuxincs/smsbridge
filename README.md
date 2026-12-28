@@ -39,7 +39,7 @@ cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --target a
 
 Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd unit](src/install/smsbridge.service) and [configuration template](src/install/smsbridge.env.example). A native build on the board works too.
 
-On Debian or Armbian running systemd, install from the directory containing the binary.
+On Debian or Armbian running systemd, install from the directory containing the binary. The installer checks for a running systemd manager and an executable `systemctl` before writing any files.
 
 ```sh
 sudo ./smsbridge --install
@@ -47,6 +47,8 @@ sudoedit /etc/smsbridge.env
 ```
 
 `--install` installs `/usr/local/bin/smsbridge` and `/etc/systemd/system/smsbridge.service`, creates a root-only `/etc/smsbridge.env` (mode `0600`) if missing, and reloads systemd. The unit uses [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=), so systemd provides the unprivileged `smsbridge` account. Installation is the only mode that writes files. It leaves the current service state unchanged.
+
+For offline installation, set `DESTDIR` to the absolute path of a mounted Linux image that already contains systemd. The installer checks the image for the systemd executable and leaves the host service manager alone.
 
 ### Configure and start
 
