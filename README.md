@@ -26,7 +26,7 @@ target/release/smsbridge --help
 
 All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON modem scripts with Insta snapshots of expected deliveries in `tests/testdata/`. They use a simulated serial port and a local HTTP server.
 
-To run against real hardware, stop other readers of the AT port, set the environment variables in [the sample configuration](deploy/smsbridge.env.example), then start `target/release/smsbridge`. The executable reads its environment directly. It does not load a dotenv file.
+To run against real hardware, stop other readers of the AT port, set the environment variables in [the sample configuration](src/install/smsbridge.env.example), then start `target/release/smsbridge`. The executable reads its environment directly. It does not load a dotenv file.
 
 ## Install on an Orange Pi
 
@@ -37,7 +37,7 @@ rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
 cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
 ```
 
-Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd unit](deploy/smsbridge.service) and [configuration template](deploy/smsbridge.env.example). A native build on the board works too.
+Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd unit](src/install/smsbridge.service) and [configuration template](src/install/smsbridge.env.example). A native build on the board works too.
 
 On Debian or Armbian running systemd, install from the directory containing the binary.
 
@@ -65,7 +65,7 @@ sudo systemctl status smsbridge.service
 
 After editing the environment file, run `sudo systemctl restart smsbridge.service`. To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart the service. Reinstalling replaces the executable and unit, preserves the private environment file and leaves systemd drop-ins intact.
 
-The [service](deploy/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders and webhook URLs.
+The [service](src/install/smsbridge.service) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders and webhook URLs.
 
 ### Upgrade from 0.1.0
 

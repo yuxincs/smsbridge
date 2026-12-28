@@ -12,8 +12,8 @@ use anyhow::{Context, Result, ensure};
 use rustix::process::geteuid;
 use tempfile::NamedTempFile;
 
-const SERVICE: &[u8] = include_bytes!("../deploy/smsbridge.service");
-const TEMPLATE: &[u8] = include_bytes!("../deploy/smsbridge.env.example");
+const SERVICE: &[u8] = include_bytes!("smsbridge.service");
+const TEMPLATE: &[u8] = include_bytes!("smsbridge.env.example");
 const SYSTEMCTL: &str = "/usr/bin/systemctl";
 
 pub fn run() -> Result<()> {

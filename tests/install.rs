@@ -40,11 +40,11 @@ fn installs_the_bundle_and_preserves_private_settings_on_upgrade() -> Result<()>
     }
     assert_eq!(
         fs::read(&service)?,
-        include_bytes!("../deploy/smsbridge.service")
+        include_bytes!("../src/install/smsbridge.service")
     );
     assert_eq!(
         fs::read(&env)?,
-        include_bytes!("../deploy/smsbridge.env.example")
+        include_bytes!("../src/install/smsbridge.env.example")
     );
 
     let settings = format!("SMSBRIDGE_WEBHOOK_URL={SECRET}?a=1&b=2\n");
