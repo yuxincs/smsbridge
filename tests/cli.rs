@@ -141,53 +141,6 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
     Ok(())
 }
 
-#[test]
-fn shows_help_and_rejects_invalid_management_commands_without_writing() -> Result<()> {
-    let dir = tempfile::tempdir()?;
-    for (args, success, expected) in [
-        (&["--help"][..], true, "--install"),
-        (&["device", "--help"][..], true, "remove"),
-        (&["device", "add", "--help"][..], true, "--receiver"),
-        (&["--install", "extra"][..], false, "unexpected arguments"),
-        (
-            &["device", "add", "office", "--webhook", "private-url"][..],
-            false,
-            "unexpected arguments",
-        ),
-        #[cfg(not(target_os = "linux"))]
-        (
-            &["device", "list"][..],
-            false,
-            "only systemd is currently supported",
-        ),
-        #[cfg(not(target_os = "linux"))]
-        (
-            &["--install"][..],
-            false,
-            "only systemd is currently supported",
-        ),
-    ] {
-        let mut child = trace::spawn(None, |cmd| {
-            cmd.args(args)
-                .env("DESTDIR", dir.path())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped());
-        })?;
-        let output = child.wait(Duration::from_secs(5))?;
-        assert_eq!(output.status.success(), success);
-        let message = if success {
-            output.stdout
-        } else {
-            output.stderr
-        };
-        let message = String::from_utf8(message)?;
-        assert!(message.contains(expected), "{args:?}: {message}");
-        assert!(!message.contains("private-url"));
-    }
-    assert!(dir.path().read_dir()?.next().is_none());
-    Ok(())
-}
-
 #[cfg(target_os = "linux")]
 #[test]
 fn services_read_their_own_section_without_writes_or_secret_output() -> Result<()> {

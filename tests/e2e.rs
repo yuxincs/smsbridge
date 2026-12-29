@@ -28,9 +28,8 @@ fn scenario(name: &str) -> Result<Completion> {
     let script: Script =
         serde_json::from_slice(&bytes).with_context(|| input.display().to_string())?;
     let transcript = match script.platform {
-        Platform::Any => events::run(&script, None)?,
         #[cfg(target_os = "linux")]
-        Platform::Linux => events::run(&script, None)?,
+        Platform::NonLinux => return Ok(Completion::ignored_with("only runs outside Linux")),
         #[cfg(target_os = "linux")]
         Platform::Usb => {
             let Some(transcript) = usb::run(&input)? else {
@@ -42,6 +41,7 @@ fn scenario(name: &str) -> Result<Completion> {
         }
         #[cfg(not(target_os = "linux"))]
         Platform::Linux | Platform::Usb => return Ok(Completion::ignored_with("requires Linux")),
+        _ => events::run(&script, None)?,
     };
     insta::with_settings!({
         snapshot_path => TEST_DATA_DIR,

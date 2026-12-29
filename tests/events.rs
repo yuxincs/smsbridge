@@ -26,6 +26,7 @@ pub enum Platform {
     #[default]
     Any,
     Linux,
+    NonLinux,
     Usb,
 }
 
@@ -407,6 +408,7 @@ impl Runner<'_> {
         ensure!(!args.is_empty(), "use start to launch a foreground bridge");
         if let [command, name] = args
             && command == "run"
+            && !name.starts_with('-')
         {
             ensure!(
                 cfg!(target_os = "linux"),

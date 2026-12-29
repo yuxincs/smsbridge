@@ -171,7 +171,7 @@ impl Commands {
         let audited = |cmd| storage_audit::spawn(cmd, None)?.wait(TIMEOUT);
         #[cfg(target_os = "linux")]
         let output = if matches!(args, [flag] if flag == "--install")
-            || matches!(args, [device, remove, _] if device == "device" && remove == "remove")
+            || matches!(args, [device, remove, name] if device == "device" && remove == "remove" && !name.starts_with('-'))
             || (add
                 && args.get(2).is_some_and(|name| !name.starts_with('-'))
                 && !args
@@ -271,6 +271,11 @@ impl Commands {
             out.title.push_str(&format!("  (exit {code})"));
             #[cfg(target_os = "linux")]
             self.configuration(out, code)?;
+            #[cfg(not(target_os = "linux"))]
+            ensure!(
+                self.root.read_dir()?.next().is_none(),
+                "CLI wrote to the staged image"
+            );
         }
         Ok(exit)
     }

@@ -1,0 +1,40 @@
+---
+source: tests/e2e.rs
+expression: transcript
+input_file: tests/testdata/cli-non-linux.input.json
+---
+01. cli  smsbridge --help  (exit 0)
+    stdout | Forward incoming SMS to a JSON webhook. Run without arguments to start the bridge.
+    stdout | ""
+    stdout | Usage: smsbridge [OPTIONS]
+    stdout |        smsbridge <COMMAND>
+    stdout | ""
+    stdout | Commands:
+    stdout |   device  Manage registered modems and their systemd services
+    stdout |   help    Print this message or the help of the given subcommand(s)
+    stdout | ""
+    stdout | Options:
+    stdout |       --install
+    stdout |           Install the Linux systemd units, binary and initial /etc/smsbridge.toml.
+    stdout | "          "
+    stdout |           Run as root on a systemd host. Installation leaves services stopped or running as they were. Set DESTDIR to stage an offline systemd image.
+    stdout | ""
+    stdout |   -h, --help
+    stdout |           Print help (see a summary with '-h')
+    stdout | ""
+    stdout |   -V, --version
+    stdout |           Print version
+    stdout | ""
+    stdout | Bridge environment:
+    stdout |   SMSBRIDGE_WEBHOOK_URL            Required HTTP(S) endpoint
+    stdout |   SMSBRIDGE_SERIAL_PORT            Required serial device for AT commands
+    stdout |   SMSBRIDGE_RECEIVER               Receiving phone number or label for this modem
+    stdout |   SMSBRIDGE_BAUD_RATE              Baud rate (default 115200)
+    stdout |   SMSBRIDGE_MULTIPART_TIMEOUT_SECS Seconds to wait for missing segments (default 300)
+    stdout |   SMSBRIDGE_HEALTH_INTERVAL_SECS   Heartbeat interval (default 300, 0 disables)
+
+02. cli  smsbridge device list  (exit 1)
+    stderr | Error: only systemd is currently supported
+
+03. cli  smsbridge --install  (exit 1)
+    stderr | Error: only systemd is currently supported

@@ -1,0 +1,4 @@
+{
+  "platform": "linux",
+  "events": [{ "cli": ["--help"] }, { "cli": ["run", "--help"] }]
+}

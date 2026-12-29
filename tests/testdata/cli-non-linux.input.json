@@ -1,0 +1,8 @@
+{
+  "platform": "non_linux",
+  "events": [
+    { "cli": ["--help"] },
+    { "cli": ["device", "list"] },
+    { "cli": ["--install"] }
+  ]
+}

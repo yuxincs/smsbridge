@@ -1,6 +1,9 @@
 {
   "events": [
+    { "cli": ["device", "--help"] },
     { "cli": ["device", "add", "--help"] },
+    { "cli": ["device", "list", "--help"] },
+    { "cli": ["device", "remove", "--help"] },
     { "cli": ["device", "add", "office", "--webhook", "private-token"] },
     { "cli": ["--install", "extra"] }
   ]

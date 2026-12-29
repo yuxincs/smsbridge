@@ -3,7 +3,21 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/cli-options.input.json
 ---
-01. cli  smsbridge device add --help  (exit 0)
+01. cli  smsbridge device --help  (exit 0)
+    stdout | Manage registered modems and their systemd services
+    stdout | ""
+    stdout | Usage: smsbridge device <COMMAND>
+    stdout | ""
+    stdout | Commands:
+    stdout |   add     Register, enable and start one modem
+    stdout |   list    Show registered device names, serial ports and service states
+    stdout |   remove  Stop and disable a modem and delete its configuration
+    stdout |   help    Print this message or the help of the given subcommand(s)
+    stdout | ""
+    stdout | Options:
+    stdout |   -h, --help  Print help
+
+02. cli  smsbridge device add --help  (exit 0)
     stdout | Register, enable and start one modem.
     stdout | ""
     stdout | With no port, choose an eligible modem by its /dev/serial/by-id/ path. Offline and non-interactive setup require a port. For scripts, set SMSBRIDGE_WEBHOOK_URL or pipe the URL on standard input. Registration starts processing existing SMS immediately.
@@ -24,8 +38,27 @@ input_file: tests/testdata/cli-options.input.json
     stdout |   -h, --help
     stdout |           Print help (see a summary with '-h')
 
-02. cli  smsbridge device add office --webhook <redacted>  (exit 1)
+03. cli  smsbridge device list --help  (exit 0)
+    stdout | Show registered device names, serial ports and service states
+    stdout | ""
+    stdout | Usage: smsbridge device list
+    stdout | ""
+    stdout | Options:
+    stdout |   -h, --help  Print help
+
+04. cli  smsbridge device remove --help  (exit 0)
+    stdout | Stop and disable a modem and delete its configuration
+    stdout | ""
+    stdout | Usage: smsbridge device remove <NAME>
+    stdout | ""
+    stdout | Arguments:
+    stdout | "  <NAME>  "
+    stdout | ""
+    stdout | Options:
+    stdout |   -h, --help  Print help
+
+05. cli  smsbridge device add office --webhook <redacted>  (exit 1)
     stderr | Error: unexpected arguments, see --help or device --help
 
-03. cli  smsbridge --install extra  (exit 1)
+06. cli  smsbridge --install extra  (exit 1)
     stderr | Error: unexpected arguments, see --help or device --help
