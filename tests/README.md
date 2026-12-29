@@ -4,7 +4,7 @@ Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI 
 
 ## Linux storage checks
 
-On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check every launch of the bridge, including CLI failures and restarts. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
+On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check forwarding, restarts and CLI failures. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
 
 Linux tests require kernel 5.3 or newer, a mounted `/proc` and permission to trace child processes. A missing or blocked tracer fails the tests. No external tracing tool is required. Cargo includes the crate only as a development dependency. A normal `cargo build --release --locked` builds just the bridge and its runtime dependencies.
 
@@ -14,7 +14,7 @@ This checks the system calls exercised during the suite. It cannot measure unrel
 
 ## Linux installer checks
 
-The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Only these deliberate installation writes run outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check both systemd units, per-instance configuration paths and accounts, file modes, privacy, refusal of unsafe configuration files and preservation of settings when reinstalling from the installed binary.
+The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Successful installation intentionally writes files and runs outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check that both systemd units read one private `/etc/smsbridge.toml` file. They also cover one-time import of legacy environment files, preservation of settings on upgrade and refusal of unsafe files. The [CLI tests](cli.rs) pass the same TOML file to two processes and check that each opens its own simulated port under the storage audit.
 
 ## Add a scenario
 

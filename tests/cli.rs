@@ -26,6 +26,24 @@ fn refuses_unsafe_configuration_before_opening_the_modem() -> Result<()> {
 }
 
 #[test]
+fn foreground_requires_an_explicit_serial_port() -> Result<()> {
+    let mut child = trace::spawn(None, |cmd| {
+        cmd.env(
+            "SMSBRIDGE_WEBHOOK_URL",
+            "https://example.invalid/private-token",
+        )
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    })?;
+    let output = child.wait(Duration::from_secs(5))?;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(stderr.contains("SMSBRIDGE_SERIAL_PORT"));
+    assert!(!stderr.contains("private-token"));
+    Ok(())
+}
+
+#[test]
 fn rejects_non_utf8_webhook_without_printing_its_value() -> Result<()> {
     let url = OsStr::from_bytes(b"https://private-host.invalid/private-token?key=secret-query\xff");
     let stderr = startup_error("SMSBRIDGE_WEBHOOK_URL", url)?;
@@ -151,4 +169,92 @@ fn handles_install_as_a_standalone_flag_only() -> Result<()> {
     }
     assert!(dir.path().read_dir()?.next().is_none());
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn services_read_their_own_section_without_writes_or_secret_output() -> Result<()> {
+    use std::{fs::File, io::Write};
+
+    let (mut first, office_peer) = TTYPort::pair()?;
+    let (mut second, home_peer) = TTYPort::pair()?;
+    let office = office_peer.name().context("unnamed PTY")?;
+    let home = home_peer.name().context("unnamed PTY")?;
+    let mut file = tempfile::NamedTempFile::new()?;
+    writeln!(
+        file,
+        r#"
+[devices.office]
+port = "{office}"
+receiver = "private-number"
+webhook_url = "http://127.0.0.1:1/private-webhook"
+[standalone]
+port = "{home}"
+webhook_url = "https://example.invalid/another-webhook"
+"#
+    )?;
+    for (args, master, tty, warn) in [
+        (&["run", "office"][..], &mut first, office, true),
+        (&["run"][..], &mut second, home, false),
+    ] {
+        master.set_timeout(Duration::from_secs(5))?;
+        let input = File::open(file.path())?;
+        let mut child = trace::spawn(Some(tty), |cmd| {
+            cmd.env_clear()
+                .args(args)
+                .stdin(input)
+                .stderr(Stdio::piped());
+        })?;
+        let mut command = [0; 4];
+        let ready = master.read_exact(&mut command);
+        child.terminate()?;
+        let output = child.wait(Duration::from_secs(5))?;
+        ready?;
+        assert_eq!(&command, b"AT\r\n");
+        let stderr = String::from_utf8(output.stderr)?;
+        assert_eq!(stderr.contains("HTTP webhook"), warn);
+        assert!(!stderr.contains("private-") && !stderr.contains("another-webhook"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn service_rejects_invalid_or_missing_sections_without_environment_fallback() -> Result<()> {
+    let standalone = "[standalone]\nwebhook_url = 'https://example.invalid/private-token'";
+    assert!(service_error(&["run"], standalone)?.contains("missing port"));
+
+    for data in [
+        standalone,
+        "[devices.office]\nwebhook_url = 'https://example.invalid/private-token'",
+        "[devices.office]\nreceiver = 'private-token'\nwebhook_url = 'https://example.invalid'",
+        "[devices.office]\nport = '/dev/ttyUSB4'\nwebhook_url = 'https://private-token'",
+        "[devices.office]\nwebhook_url = 'private-token' invalid",
+        "[devices.office]\nport = '/dev/ttyUSB4'\nwebhook_url = 42\nreceiver = 'private-token'",
+    ] {
+        service_error(&["run", "office"], data)?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn service_error(args: &[&str], data: &str) -> Result<String> {
+    use std::io::{Write, pipe};
+
+    let (reader, mut writer) = pipe()?;
+    writer.write_all(data.as_bytes())?;
+    drop(writer);
+    let mut child = trace::spawn(None, |cmd| {
+        cmd.args(args)
+            .env("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB9")
+            .env("SMSBRIDGE_WEBHOOK_URL", "https://example.invalid")
+            .stdin(reader)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+    })?;
+    let output = child.wait(Duration::from_secs(5))?;
+    assert!(!output.status.success() && output.stdout.is_empty());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(!stderr.contains("private-token"));
+    Ok(stderr)
 }

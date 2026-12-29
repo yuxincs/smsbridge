@@ -1,0 +1,16 @@
+# Add a [devices.NAME] section for each modem.
+# Keep it private (mode 0600). Each name identifies a systemd instance.
+# [devices.office]
+# port = "/dev/serial/by-id/usb-SIMCom_A7670_001-if02-port0"
+# receiver = "office"
+# webhook_url = "https://example.invalid/sms"
+# baud_rate = 115200
+# multipart_timeout_secs = 300
+# health_interval_secs = 300
+
+# The optional smsbridge.service uses [standalone] instead of a named entry.
+# [standalone]
+# port = "/dev/serial/by-id/usb-SIMCom_A7670_002-if02-port0"
+# webhook_url = "https://example.invalid/sms"
+
+[devices]

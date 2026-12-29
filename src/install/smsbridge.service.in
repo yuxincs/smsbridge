@@ -6,8 +6,8 @@ StartLimitBurst=3
 
 [Service]
 Type=exec
-ExecStart=/usr/local/bin/smsbridge
-{environment}
+ExecStart=/usr/local/bin/smsbridge run{instance}
+StandardInput=file:/etc/smsbridge.toml
 User={user}
 DynamicUser=yes
 SupplementaryGroups=dialout

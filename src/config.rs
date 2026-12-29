@@ -12,50 +12,82 @@ pub struct Config {
     pub health_interval: Duration,
 }
 
+// Command-line runs and installed services share validation and defaults.
+#[cfg_attr(
+    target_os = "linux",
+    derive(serde::Deserialize),
+    serde(deny_unknown_fields)
+)]
+pub struct Settings {
+    pub webhook_url: String,
+    pub port: String,
+    pub receiver: Option<String>,
+    pub baud_rate: Option<u32>,
+    pub multipart_timeout_secs: Option<u32>,
+    pub health_interval_secs: Option<u32>,
+}
+
 impl Config {
     pub fn read() -> Result<Self> {
         // env::var's NotUnicode error includes the secret URL in its error chain.
-        let webhook = env::var_os("SMSBRIDGE_WEBHOOK_URL")
-            .context("set SMSBRIDGE_WEBHOOK_URL to the destination URL")?;
-        let webhook = webhook
-            .to_str()
-            .context("SMSBRIDGE_WEBHOOK_URL must be valid UTF-8")?;
-        let webhook = Url::parse(webhook).context("invalid SMSBRIDGE_WEBHOOK_URL")?;
-        ensure!(
-            matches!(webhook.scheme(), "https" | "http") && webhook.host().is_some(),
-            "SMSBRIDGE_WEBHOOK_URL must be an HTTP(S) URL"
-        );
-        let baud = number("SMSBRIDGE_BAUD_RATE", "115200")?;
+        let webhook_url = env::var_os("SMSBRIDGE_WEBHOOK_URL")
+            .context("set SMSBRIDGE_WEBHOOK_URL to the destination URL")?
+            .into_string()
+            .map_err(|_| anyhow::anyhow!("SMSBRIDGE_WEBHOOK_URL must be valid UTF-8"))?;
+        Settings {
+            webhook_url,
+            port: optional_setting("SMSBRIDGE_SERIAL_PORT")?
+                .context("set SMSBRIDGE_SERIAL_PORT to the modem's AT port")?,
+            receiver: optional_setting("SMSBRIDGE_RECEIVER")?,
+            baud_rate: number("SMSBRIDGE_BAUD_RATE")?,
+            multipart_timeout_secs: number("SMSBRIDGE_MULTIPART_TIMEOUT_SECS")?,
+            health_interval_secs: number("SMSBRIDGE_HEALTH_INTERVAL_SECS")?,
+        }
+        .validate()
+    }
+}
+
+impl Settings {
+    pub fn validate(self) -> Result<Config> {
+        let webhook = parse_webhook(&self.webhook_url)?;
+        let baud = self.baud_rate.unwrap_or(115200);
         // macOS pseudo-terminals use zero to skip the hardware speed ioctl.
         ensure!(
             baud > 0 || cfg!(target_os = "macos"),
             "baud rate must be positive"
         );
-        let timeout = number("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", "300")?;
+        let timeout = self.multipart_timeout_secs.unwrap_or(300);
         ensure!(timeout > 0, "multipart timeout must be positive");
-        let interval = number("SMSBRIDGE_HEALTH_INTERVAL_SECS", "300")?;
-        Ok(Self {
+        Ok(Config {
             webhook,
-            port: setting("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB2")?,
-            receiver: optional_setting("SMSBRIDGE_RECEIVER")?,
+            port: self.port,
+            receiver: self.receiver,
             baud,
             multipart_timeout: Duration::from_secs(timeout.into()),
-            health_interval: Duration::from_secs(interval.into()),
+            health_interval: Duration::from_secs(self.health_interval_secs.unwrap_or(300).into()),
         })
     }
 }
 
-fn number(name: &str, default: &str) -> Result<u32> {
-    setting(name, default)?
-        .parse()
-        .with_context(|| format!("invalid number for {name}"))
+pub fn parse_webhook(webhook: &str) -> Result<Url> {
+    let webhook = Url::parse(webhook).context("invalid SMSBRIDGE_WEBHOOK_URL")?;
+    ensure!(
+        matches!(webhook.scheme(), "https" | "http") && webhook.host().is_some(),
+        "SMSBRIDGE_WEBHOOK_URL must be an HTTP(S) URL"
+    );
+    Ok(webhook)
 }
 
-fn setting(name: &str, default: &str) -> Result<String> {
-    Ok(optional_setting(name)?.unwrap_or_else(|| default.to_owned()))
+fn number(name: &str) -> Result<Option<u32>> {
+    optional_setting(name)?
+        .map(|s| {
+            s.parse()
+                .with_context(|| format!("invalid number for {name}"))
+        })
+        .transpose()
 }
 
-fn optional_setting(name: &str) -> Result<Option<String>> {
+pub fn optional_setting(name: &str) -> Result<Option<String>> {
     match env::var(name) {
         Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
         Err(env::VarError::NotPresent) => Ok(None),

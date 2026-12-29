@@ -26,7 +26,7 @@ target/release/smsbridge --help
 
 All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON modem scripts with Insta snapshots of expected deliveries in `tests/testdata/`. They use a simulated serial port and a local HTTP server.
 
-To run against real hardware, stop other readers of the AT port, set the environment variables in [the sample configuration](src/install/smsbridge.env.example), then start `target/release/smsbridge`. The executable reads its environment directly. It does not load a dotenv file.
+For a foreground run without systemd, stop other readers of the AT port, set `SMSBRIDGE_WEBHOOK_URL` and `SMSBRIDGE_SERIAL_PORT`, then start `target/release/smsbridge`. Run `smsbridge --help` for all environment variables. With no arguments the executable reads its environment directly.
 
 ## Install on an Orange Pi
 
@@ -37,7 +37,7 @@ rustup target add aarch64-unknown-linux-musl armv7-unknown-linux-musleabihf
 cargo zigbuild --release --locked --target aarch64-unknown-linux-musl --target armv7-unknown-linux-musleabihf
 ```
 
-Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd units](src/install/smsbridge.service.in) and [configuration template](src/install/smsbridge.env.example). A native build on the board works too.
+Copy `target/<target-triple>/release/smsbridge` to the board. The static Linux binary includes TLS support, the [systemd units](src/install/smsbridge.service.in) and [configuration template](src/install/smsbridge.toml.example). A native build on the board works too.
 
 On Debian or Armbian running systemd, install from the directory containing the binary. The installer checks for a running systemd manager and an executable `systemctl` before writing any files.
 
@@ -45,64 +45,42 @@ On Debian or Armbian running systemd, install from the directory containing the 
 sudo ./smsbridge --install
 ```
 
-`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.env` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation is the only mode that writes files. It leaves the current service state unchanged.
+`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.toml` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation leaves existing services running. Only installation writes files. Forwarding keeps no application state on disk.
 
 For offline installation, set `DESTDIR` to the absolute path of a mounted Linux image that already contains systemd. The installer checks the image for the systemd executable and leaves the host service manager alone.
 
-### One modem
+### Configuration
 
-Run `sudoedit /etc/smsbridge.env`. systemd reads [`EnvironmentFile=/etc/smsbridge.env`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#EnvironmentFile=) each time it starts the bridge. Put one `NAME=value` per line without `export`. The installer leaves shell settings out of the file. Keep the webhook URL out of the public unit file and command line. The private file restricts access on disk, but the URL is still present in the process environment.
+All installed modems share **`/etc/smsbridge.toml`**. This plaintext file contains webhook URLs and receivers. Keep it owned by root with mode `0600`. Choose short device names without personal information. Check the port, receiver and webhook before starting a service. The bridge forwards existing messages and deletes them from the modem after successful delivery. An installation with two modems might look like this.
 
-Set `SMSBRIDGE_WEBHOOK_URL` to the final endpoint, preferably HTTPS. For plain HTTP, the bridge warns once on startup without printing the URL. The warning is visible in the foreground. The supplied systemd service discards it.
+```toml
+[devices.modem1]
+port = "/dev/serial/by-id/usb-SIMCom_A7670_001-if02-port0"
+receiver = "office"
+webhook_url = "https://example.invalid/sms"
 
-Set `SMSBRIDGE_SERIAL_PORT` to the AT interface, ideally via `/dev/serial/by-id/`. The default is `/dev/ttyUSB2` at 115200 baud. The service uses the `dialout` group. Check the device's group with `ls -l /dev/ttyUSB2`. Use `sudo systemctl edit smsbridge.service` for local overrides such as `SupplementaryGroups`.
-
-Set `SMSBRIDGE_RECEIVER` to the SIM's phone number or a stable label. The bridge uses this value as configured. If omitted for a single modem, SMS payloads include `"receiver": null`.
-
-Check the destination and port before starting. The bridge processes SMS already on the modem and deletes each message after successful delivery.
-
-```sh
-sudo systemctl enable --now smsbridge.service
-sudo systemctl status smsbridge.service
+[devices.modem2]
+port = "/dev/serial/by-id/usb-SIMCom_A7670_002-if02-port0"
+receiver = "home"
+webhook_url = "https://example.invalid/sms"
+health_interval_secs = 0
 ```
 
-After editing the environment file, run `sudo systemctl restart smsbridge.service`.
+Each section accepts `baud_rate` (default `115200`), `multipart_timeout_secs` (default `300`) and `health_interval_secs` (default `300`, set to `0` to disable). Use the final HTTPS webhook endpoint. Plain HTTP triggers a startup warning without printing the URL. The supplied service discards the warning.
 
-### Multiple modems
+Edit with `sudoedit /etc/smsbridge.toml`, then restart just the affected instance with `sudo systemctl restart smsbridge@modem1.service`. If you add a section manually, enable and start that instance with `sudo systemctl enable --now smsbridge@modem1.service`. Keep one reader per AT port.
 
-Use one [systemd instance](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Specifiers) per modem. Each instance reads its own private file and runs under a separate account. Each can use the same webhook or a different endpoint. Choose short instance names like `modem1` and `modem2`. Keep phone numbers out of service names.
+Each instance runs under its own account. At startup, systemd opens the shared file as [standard input](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#LOGGING_AND_STANDARD_INPUT/OUTPUT). The process reads the file, keeps its own settings and closes the descriptor before opening the modem. The service command line and environment contain no receivers or webhook URLs. The service uses the `dialout` group. Check the port’s group with `ls -l /dev/ttyUSB1` and use `sudo systemctl edit smsbridge@modem1.service` for local overrides.
 
-If switching from a single service, stop it with `sudo systemctl disable --now smsbridge.service` before reusing its port. Create the files once.
-
-```sh
-sudo install -d -m 0700 /etc/smsbridge
-sudo cp -n /etc/smsbridge.env /etc/smsbridge/modem1.env
-sudo cp -n /etc/smsbridge.env /etc/smsbridge/modem2.env
-sudoedit /etc/smsbridge/modem1.env /etc/smsbridge/modem2.env
-```
-
-Each file needs all three settings. For example, put these in `/etc/smsbridge/modem1.env`.
-
-```ini
-SMSBRIDGE_WEBHOOK_URL=https://example.org/sms
-SMSBRIDGE_SERIAL_PORT=/dev/serial/by-id/usb-modem-one-if02-port0
-SMSBRIDGE_RECEIVER=+12025550101
-```
-
-Use the actual AT port and a unique receiver for each modem. In `modem2.env`, select the second port and set a different receiver such as `+12025550102`. Check `ls -l /dev/serial/by-id/ /dev/serial/by-path/` for stable paths. If the modems have identical USB identifiers, use distinct physical paths and keep each modem in its assigned USB socket. Update the receiver if you move the SIM.
-
-```sh
-sudo systemctl enable --now smsbridge@modem1.service smsbridge@modem2.service
-sudo systemctl status smsbridge@modem1.service smsbridge@modem2.service
-```
-
-Restart just the changed instance after editing its file, for example `sudo systemctl restart smsbridge@modem2.service`. Outside systemd, start one process with its own environment for each modem.
+The optional standalone `smsbridge.service` reads a `[standalone]` section in the same file. It requires both `port` and `webhook_url`. Omitting `receiver` produces `"receiver": null`. This service is managed separately from the named devices. Start it with `sudo systemctl enable --now smsbridge.service`.
 
 ### Upgrades and storage
 
-To upgrade, run `sudo ./smsbridge --install` with the new binary, then restart each active instance. Reinstalling replaces the executable and units, preserves private environment files and leaves systemd drop-ins intact.
+If an older installation relied on the default serial port, set `port` in `[standalone]` or `SMSBRIDGE_SERIAL_PORT` in the legacy environment file before upgrading. Run `sudo ./smsbridge --install` with the new binary, then restart each active instance. Reinstalling replaces the executable and units, preserves existing TOML settings and leaves systemd drop-ins intact.
 
-The [service](src/install/smsbridge.service.in) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot, stop the service and run the binary in a terminal with the same environment. Foreground logs omit message bodies, senders, receivers and webhook URLs.
+If `/etc/smsbridge.toml` is absent, the installer imports the old private `/etc/smsbridge.env` and `/etc/smsbridge/NAME.env` files. It accepts the previous single-line settings and stops before replacing the units if migration fails. Once the TOML file exists, the old files are ignored. They still contain credentials, so remove them after verifying the upgrade.
+
+The [service](src/install/smsbridge.service.in) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot a named modem, stop its service and run `sudo cat /etc/smsbridge.toml | smsbridge run modem1` as a user with serial port access. Foreground logs omit message bodies, senders, receivers and webhook URLs.
 
 ### Upgrade from 0.1.0
 
@@ -110,7 +88,7 @@ Let the old service deliver its SQLite backlog before upgrading. Check that both
 
 ## Webhook contract
 
-Each SMS is a JSON POST. The `receiver` field identifies which SIM received it. The `Idempotency-Key` header combines the configured receiver and the original PDUs, so identical messages delivered to different receivers have distinct keys. The key stays the same across retries, restarts and changes in scan order or slot numbers. Leaving `SMSBRIDGE_RECEIVER` unset preserves the original PDU-only keys. Adding or changing it changes the keys for pending messages, so let the queue drain first.
+Each SMS is a JSON POST. The `receiver` field identifies which SIM received it. The `Idempotency-Key` header combines the configured receiver and the original PDUs, so identical messages delivered to different receivers have distinct keys. The key stays the same across retries, restarts and changes in scan order or slot numbers. Leaving `receiver` unset in the standalone configuration preserves the original PDU-only keys. Adding or changing it changes the keys for pending messages, so let the queue drain first.
 
 The webhook should record that key and return a 2xx response after accepting the message. A lost response can cause another POST of the same payload. A restart partway through deleting a multipart message can leave a subset of segments that later produce a partial message with a different key. Redirects are disabled. Other failures retry after 5, 10, 20, 40, 80, 160 and then 300 seconds until accepted.
 

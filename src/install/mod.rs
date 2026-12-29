@@ -1,4 +1,6 @@
-//! Explicit Linux installation. The service never enters this code.
+//! Explicit Linux administration. The bridge never enters this code.
+mod migrate;
+
 use std::{
     env,
     fs::{self, File, Permissions},
@@ -14,13 +16,13 @@ use tempfile::NamedTempFile;
 
 use crate::SYSTEMD_ONLY;
 
-const CONFIG: &[u8] = include_bytes!("smsbridge.env.example");
+const CONFIG_PATH: &str = "etc/smsbridge.toml";
 
-fn service(user: &str, environment: &str) -> String {
+fn service(user: &str, instance: &str) -> String {
     format!(
         include_str!("smsbridge.service.in"),
         user = user,
-        environment = environment
+        instance = instance
     )
 }
 
@@ -29,7 +31,13 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|file| file.is_file() && file.mode() & 0o111 != 0)
 }
 
-pub fn run() -> Result<()> {
+struct Target {
+    root: PathBuf,
+    // An offline image must never invoke the host's service manager.
+    systemctl: Option<&'static str>,
+}
+
+fn target() -> Result<Target> {
     // Stage an offline image without contacting the host's systemd.
     if let Some(dir) = env::var_os("DESTDIR") {
         let root = PathBuf::from(dir);
@@ -47,7 +55,10 @@ pub fn run() -> Result<()> {
                 .any(|path| path.starts_with(&root) && executable(&path)),
             "{SYSTEMD_ONLY} (no systemd executable found in DESTDIR)"
         );
-        return install(&root);
+        return Ok(Target {
+            root,
+            systemctl: None,
+        });
     }
 
     // This is the same runtime check as sd_booted(3). A systemctl binary
@@ -60,64 +71,76 @@ pub fn run() -> Result<()> {
         .into_iter()
         .find(|path| executable(Path::new(path)))
         .with_context(|| format!("{SYSTEMD_ONLY} (systemctl missing or not executable)"))?;
-    ensure!(geteuid().is_root(), "run --install as root with sudo");
-    install(Path::new("/"))?;
-    let status = Command::new(systemctl)
+    ensure!(geteuid().is_root(), "run this command as root with sudo");
+    Ok(Target {
+        root: PathBuf::from("/"),
+        systemctl: Some(systemctl),
+    })
+}
+
+// Pass only fixed operations and checked unit names. Do not forward the
+// caller's environment or echo diagnostics that might include settings.
+fn systemctl(executable: &str, args: &[&str]) -> Result<String> {
+    let output = Command::new(executable)
         .env_clear()
-        .arg("daemon-reload")
-        .status()
-        .context("running systemctl daemon-reload")?;
+        .arg("--no-pager")
+        .args(args)
+        .output()
+        .context("running systemctl")?;
     ensure!(
-        status.success(),
-        "systemctl daemon-reload failed ({status})"
+        output.status.success(),
+        "systemctl {} failed ({})",
+        args[0],
+        output.status
     );
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+pub fn run() -> Result<()> {
+    let target = target()?;
+    install(&target.root)?;
+    let Some(ctl) = target.systemctl else {
+        return Ok(());
+    };
+    systemctl(ctl, &["daemon-reload"])?;
     println!("Installed smsbridge.service and smsbridge@.service.");
-    println!(
-        "For one modem, edit /etc/smsbridge.env and run sudo systemctl enable --now smsbridge.service."
-    );
-    println!(
-        "For multiple modems, configure /etc/smsbridge/NAME.env with a webhook, serial port and receiver for each smsbridge@NAME.service."
-    );
+    println!("Configuration is in /etc/smsbridge.toml.");
     println!("Restart running services to apply upgrades.");
     Ok(())
 }
 
 fn install(root: &Path) -> Result<()> {
-    let config = root.join("etc/smsbridge.env");
+    let config = root.join(CONFIG_PATH);
+    if let Some(etc) = config.parent().and_then(|dir| dir.symlink_metadata().ok()) {
+        ensure!(etc.is_dir(), "unsafe /etc directory");
+    }
     let unit = root.join("etc/systemd/system/smsbridge.service");
     let template = root.join("etc/systemd/system/smsbridge@.service");
     let binary = root.join("usr/local/bin/smsbridge");
-    let existing = regular_file(&config)?;
-    if let Some(info) = &existing {
-        ensure!(
-            info.uid() == geteuid().as_raw() && info.mode() & 0o077 == 0,
-            "{} must be owned by the installing user and private (chmod 600)",
-            config.display()
-        );
-    }
+    let existing = private_config(&config)?;
     regular_file(&unit)?;
     regular_file(&template)?;
     regular_file(&binary)?;
+
+    let initial = if existing.is_none() {
+        Some(migrate::initial(root)?)
+    } else {
+        crate::registry::Registry::parse(&fs::read_to_string(&config)?)?;
+        None
+    };
 
     // Finish staging all files before replacing any of them. Rename also works
     // when the installed executable is running or is the installer itself.
     let executable = File::open("/proc/self/exe").context("opening the running executable")?;
     let new_binary = stage(&binary, executable, 0o755)?;
-    let single = service("smsbridge", "EnvironmentFile=/etc/smsbridge.env");
-    // Empty defaults make the bridge reject an instance missing either
-    // setting. EnvironmentFile overrides them before systemd starts it.
-    // A distinct dynamic user also isolates each process's environment.
-    let instance = service(
-        "smsbridge-%i",
-        "Environment=SMSBRIDGE_SERIAL_PORT= SMSBRIDGE_RECEIVER=\n\
-         EnvironmentFile=/etc/smsbridge/%i.env",
-    );
+    let single = service("smsbridge", "");
+    let instance = service("smsbridge-%i", " %i");
     let new_unit = stage(&unit, single.as_bytes(), 0o644)?;
     let new_template = stage(&template, instance.as_bytes(), 0o644)?;
-    if existing.is_none() {
-        stage(&config, CONFIG, 0o600)?
+    if let Some(settings) = initial {
+        stage(&config, settings.as_bytes(), 0o600)?
             .persist_noclobber(&config)
-            .context("creating smsbridge.env")?;
+            .context("creating smsbridge.toml")?;
     }
     new_binary
         .persist(&binary)
@@ -129,6 +152,18 @@ fn install(root: &Path) -> Result<()> {
         .persist(&template)
         .context("installing smsbridge@.service")?;
     Ok(())
+}
+
+fn private_config(config: &Path) -> Result<Option<fs::Metadata>> {
+    let existing = regular_file(config)?;
+    if let Some(info) = &existing {
+        ensure!(
+            info.uid() == geteuid().as_raw() && info.mode() & 0o077 == 0,
+            "{} must be owned by the installing user and private (chmod 600)",
+            config.display()
+        );
+    }
+    Ok(existing)
 }
 
 fn regular_file(path: &Path) -> Result<Option<fs::Metadata>> {
