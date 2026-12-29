@@ -1,0 +1,66 @@
+---
+source: tests/e2e.rs
+expression: transcript
+input_file: tests/testdata/mixed-webhook-results.input.json
+---
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. scan [modem]
+    > AT+CMGL=4
+    < +CMGL: 7,1,,29
+    < $PDU(1)
+    < +CMGL: 1,1,,26
+    < $PDU(2)
+    < OK
+    > AT+CMGR=7
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+    > AT+CMGR=1
+    < +CMGR: 1,,26
+    < $PDU(2)
+    < OK
+
+04. webhook [modem]  POST /sms  -> HTTP 503
+    Idempotency-Key: 7e7b504e374cf00a49c5a93fb7bcc90cc35e8dcd14c4e48e31758b4b50dc0412
+    {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": null,
+      "sender": "+15550102034"
+    }
+
+05. webhook [modem]  POST /sms  -> HTTP 204
+    Idempotency-Key: 9800594ca654753765d8207a269303cdbf0edbed5225c44e41c99381af4d2a1a
+    {
+      "content": "1234567",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": null,
+      "sender": "+15550102034"
+    }
+
+06. delete [modem]
+    > AT+CMGR=1
+    < +CMGR: 1,,26
+    < $PDU(2)
+    < OK
+    > AT+CMGD=1
+    < OK
