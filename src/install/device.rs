@@ -8,7 +8,9 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use super::{CONFIG_PATH, Target, private_config, regular_file, stage, systemctl, target};
+use super::{
+    CONFIG_PATH, Target, discovery, private_config, regular_file, stage, systemctl, target,
+};
 use crate::{
     cli::Device,
     config::{optional_setting, parse_webhook},
@@ -50,9 +52,28 @@ pub fn run(command: Device) -> Result<()> {
                 !entries.devices.contains_key(&name),
                 "device already registered"
             );
-            let port =
-                configured(port, PORT)?.context("specify --port or SMSBRIDGE_SERIAL_PORT")?;
-            check_port(&port)?;
+            let port = match configured(port, PORT)? {
+                Some(path) => discovery::Selection::explicit(path),
+                None => {
+                    ensure!(
+                        target.systemctl.is_some(),
+                        "offline setup requires --port or SMSBRIDGE_SERIAL_PORT"
+                    );
+                    ensure!(
+                        io::stdin().is_terminal(),
+                        "non-interactive setup requires --port or SMSBRIDGE_SERIAL_PORT"
+                    );
+                    let used = assignments(&target, &entries)?
+                        .into_iter()
+                        .map(|a| a.port)
+                        .collect();
+                    let Some(choice) = discovery::choose(&used)? else {
+                        return Ok(());
+                    };
+                    choice
+                }
+            };
+            check_port(&port.path)?;
             let receiver = input(receiver, RECEIVER, "Receiver")?;
             let webhook = input(None, WEBHOOK, "Webhook URL")?;
             if parse_webhook(&webhook)?.scheme() == "http" {
@@ -60,16 +81,18 @@ pub fn run(command: Device) -> Result<()> {
             }
 
             lock.lock()?;
-            // The registry may have changed while the operator entered credentials.
+            // Other registrations or a USB reconnect may have happened while
+            // the operator was choosing a modem and entering credentials.
+            port.verify()?;
             let mut entries = load(&path)?;
             ensure!(
                 !entries.devices.contains_key(&name),
                 "device already registered"
             );
-            let requested = resolve(&target, &port);
+            let requested = resolve(&target, &port.path);
             for existing in assignments(&target, &entries)? {
                 ensure!(
-                    existing.port != requested,
+                    existing.port != requested && !port.is_sibling(&existing.port),
                     "serial port already assigned to {}",
                     existing.unit
                 );
@@ -80,7 +103,7 @@ pub fn run(command: Device) -> Result<()> {
                 );
             }
             let mut entry = Table::new();
-            entry["port"] = value(port);
+            entry["port"] = value(port.path);
             entry["receiver"] = value(receiver);
             entry["webhook_url"] = value(webhook);
             device_table(&mut entries.document)?.insert(&name, Item::Table(entry));

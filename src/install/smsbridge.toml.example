@@ -1,4 +1,4 @@
-# Add modems with "sudo smsbridge device add NAME --port PATH" or edit this file.
+# Add modems with "sudo smsbridge device add NAME" or edit this file.
 # Keep it private (mode 0600). Each name identifies a systemd instance.
 # [devices.office]
 # port = "/dev/serial/by-id/usb-SIMCom_A7670_001-if02-port0"

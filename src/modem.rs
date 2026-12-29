@@ -46,6 +46,66 @@ fn storage(name: &str) -> Option<&'static str> {
     }
 }
 
+/// Check capabilities without changing modem settings or accessing stored messages.
+#[cfg(target_os = "linux")]
+pub fn probe(port: &str) -> Result<bool> {
+    use serial_codec::{
+        args::{parse_values, strip_prefix},
+        urc::{CnmiSupport, Cpin},
+    };
+
+    let serial = serialport::new(port, 115200)
+        .exclusive(true)
+        .timeout(POLL)
+        .open()?;
+    let stop = AtomicBool::new(false);
+    let mut modem = Modem::new(serial, &stop);
+    let mut query = |cmd: &str| modem.command_with_timeout(cmd, Duration::from_secs(1));
+    if query("AT")?.is_none() {
+        return Ok(false);
+    }
+    let pin = query("AT+CPIN?")?
+        .iter()
+        .flatten()
+        .find_map(|s| Cpin::parse(s));
+    if pin != Some(Cpin::Ready) {
+        return Ok(false);
+    }
+    let formats = query("AT+CMGF=?")?
+        .iter()
+        .flatten()
+        .find_map(|s| parse_values(strip_prefix(s, "+CMGF")?));
+    if !formats.is_some_and(|modes| modes.contains(&0)) {
+        return Ok(false);
+    }
+
+    // Received messages must be readable in the incoming store.
+    let stores = query("AT+CPMS=?")?
+        .iter()
+        .flatten()
+        .find_map(|s| CpmsSupport::parse(s));
+    if !stores.is_some_and(|s| {
+        s.mem1
+            .iter()
+            .any(|mem| storage(mem).is_some() && (s.mem3.is_empty() || s.mem3.contains(mem)))
+    }) {
+        return Ok(false);
+    }
+
+    // Match AT+CNMI=2,1,0,0,0 used by listen().
+    let notifications = query("AT+CNMI=?")?
+        .iter()
+        .flatten()
+        .find_map(|s| CnmiSupport::parse(s));
+    Ok(notifications.is_some_and(|n| {
+        n.mode.contains(&2)
+            && n.mt.contains(&1)
+            && n.bm.contains(&0)
+            && n.ds.contains(&0)
+            && n.bfr.contains(&0)
+    }))
+}
+
 pub fn run(port: &str, baud: u32, stop: &AtomicBool, ready: &AtomicBool, inbox: &impl Inbox) {
     let mut delay = Duration::from_secs(1);
     ready.store(false, Ordering::Relaxed);
@@ -233,11 +293,19 @@ impl<'a, T: Read + Write> Modem<'a, T> {
     // (e.g. a stale +CMTI). A timeout must reconnect to avoid misattributing
     // a delayed OK to the next command.
     fn command(&mut self, cmd: &str) -> Result<Option<Vec<String>>> {
+        self.command_with_timeout(cmd, COMMAND_TIMEOUT)
+    }
+
+    fn command_with_timeout(
+        &mut self,
+        cmd: &str,
+        timeout: Duration,
+    ) -> Result<Option<Vec<String>>> {
         ensure!(!self.stop.load(Ordering::Relaxed), "stopping");
         self.serial
             .get_mut()
             .write_all(format!("{cmd}\r\n").as_bytes())?;
-        let deadline = Instant::now() + COMMAND_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         let mut lines = Vec::new();
         while Instant::now() < deadline {
             ensure!(!self.stop.load(Ordering::Relaxed), "stopping");

@@ -51,17 +51,21 @@ For offline installation, set `DESTDIR` to the absolute path of a mounted Linux 
 
 ### Register modems
 
-Use `smsbridge device add NAME --port PATH` once per modem. Choose a short name without personal information. Names can contain up to 21 letters, digits, hyphens or underscores and must start with a letter or digit.
+Use `smsbridge device add NAME` once per modem. Choose a short name without personal information. Names can contain up to 21 letters, digits, hyphens or underscores and must start with a letter or digit.
 
 If migrating from the standalone service, run `sudo systemctl stop smsbridge.service && sudo systemctl disable smsbridge.service` before reusing its port. **Registration starts forwarding existing messages immediately.** Check that the port, SIM and webhook belong together. The bridge deletes each SMS on the modem after successful delivery.
 
 ```sh
-sudo smsbridge device add modem1 --port /dev/ttyUSB1
-sudo smsbridge device add modem2 --port /dev/ttyUSB6
+sudo smsbridge device add modem1
+sudo smsbridge device add modem2
 sudo smsbridge device list
 ```
 
-Choose the modem's AT port, preferably a stable `/dev/serial/by-id/` link. Enter a unique receiver (the SIM’s phone number or a label) and the webhook URL at the hidden prompts. Multiple modems can use the same webhook.
+Choose a number from the list of eligible USB modems, even if there’s only one. Press Enter or type `q` to cancel without saving. Enter a unique receiver (the SIM’s phone number or a label) and the webhook URL at the hidden prompts. Multiple modems can use the same webhook.
+
+Discovery checks USB interfaces labelled for AT commands and known modem layouts (`1e0e:9011`, `1e0e:9001` and `2c7c:0125`). It skips assigned modems and checks for a ready SIM, PDU mode, supported SMS storage and incoming message notifications. These checks leave modem settings and stored messages untouched.
+
+The picker only lists modems with a unique USB serial number and a working `/dev/serial/by-id/` link to an eligible AT port. It saves the exact path you select so USB port renumbering won’t change the registration. If your modem has no unique ID, specify its AT port explicitly with `sudo smsbridge device add modem1 --port /dev/ttyUSB1`.
 
 `device add` writes a `[devices.NAME]` section to `/etc/smsbridge.toml`, enables [`smsbridge@NAME.service`](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Specifiers) at boot and starts it immediately. It checks for duplicate names, ports and receivers, including aliases for connected ports. If the service fails to start, the registration stays in the file. After correcting the problem, run `sudo systemctl enable --now smsbridge@modem1.service`.
 

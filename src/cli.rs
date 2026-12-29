@@ -45,13 +45,14 @@ enum Command {
 pub enum Device {
     /// Register, enable and start one modem.
     ///
-    /// Specify an AT port with --port or SMSBRIDGE_SERIAL_PORT. For scripts, set
+    /// With no port, choose an eligible modem by its /dev/serial/by-id/ path.
+    /// Offline and non-interactive setup require a port. For scripts, set
     /// SMSBRIDGE_WEBHOOK_URL or pipe the URL on standard input. Registration
     /// starts processing existing SMS immediately.
     Add {
         /// Short instance name, for example modem1.
         name: String,
-        /// Serial device for AT commands. Overrides SMSBRIDGE_SERIAL_PORT.
+        /// Skip discovery with this AT port or SMSBRIDGE_SERIAL_PORT.
         #[arg(long)]
         port: Option<String>,
         /// Unique SIM phone number or label, or set SMSBRIDGE_RECEIVER.
