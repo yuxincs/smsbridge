@@ -4,7 +4,7 @@ Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI 
 
 ## Linux storage checks
 
-On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check forwarding, restarts and CLI failures. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
+On Linux, the [storage-audit crate](storage-audit/) uses `ptrace` to check forwarding, restarts, device listings and CLI failures. It follows threads and child processes, keeps the audit in memory and checks write destinations through `/proc`. It never reads write buffers or creates trace files. Both Linux CI jobs run these checks. On macOS the tests run the bridge directly.
 
 Linux tests require kernel 5.3 or newer, a mounted `/proc` and permission to trace child processes. A missing or blocked tracer fails the tests. No external tracing tool is required. Cargo includes the crate only as a development dependency. A normal `cargo build --release --locked` builds just the bridge and its runtime dependencies.
 
@@ -12,9 +12,11 @@ The check rejects writable file opens, file and metadata changes, and shared wri
 
 This checks the system calls exercised during the suite. It cannot measure unrelated OS writes or prevent storage access in production.
 
-## Linux installer checks
+## Linux installer and device checks
 
-The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Successful installation intentionally writes files and runs outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check that both systemd units read one private `/etc/smsbridge.toml` file. They also cover one-time import of legacy environment files, preservation of settings on upgrade and refusal of unsafe files. The [CLI tests](cli.rs) pass the same TOML file to two processes and check that each opens its own simulated port under the storage audit.
+The [installation tests](install.rs) run the compiled binary with `--install` and `DESTDIR` set to a temporary image containing a stub systemd executable. This stages the installation without root privileges or a call to the host's systemd. Successful installation, registration and removal intentionally write files and run outside the storage audit. The storage audit verifies that images with a missing or non-executable systemd, or a symlink to a host executable, are rejected before any write. The tests check that both systemd units read one private `/etc/smsbridge.toml` file. They also cover one-time import of legacy environment files, preservation of settings on upgrade and refusal of unsafe files. The [CLI tests](cli.rs) pass the same TOML file to two processes and check that each opens its own simulated port under the storage audit.
+
+The [device tests](devices.rs) use the same image to exercise `device add`, `device list` and `device remove`. They check that `--port` takes precedence over `SMSBRIDGE_SERIAL_PORT` and that offline registration without a port fails before writing. They verify that simultaneous registrations preserve distinct devices, that edits retain comments and other settings and that removing one modem leaves the others intact. Malformed TOML and configuration errors must leave the original file unchanged and keep secrets out of diagnostics. Listings and rejected registrations run under the storage audit. Offline tests never start or stop host services.
 
 ## Add a scenario
 

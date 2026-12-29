@@ -1,6 +1,6 @@
 //! Parse management commands independently of the normal bridge environment.
 use anyhow::{Result, bail};
-use clap::Parser;
+use clap::{Parser, Subcommand};
 
 const ENVIRONMENT: &str = "\
 Bridge environment:
@@ -24,19 +24,44 @@ struct Args {
     #[arg(long)]
     install: bool,
 
-    #[cfg(target_os = "linux")]
     #[command(subcommand)]
     command: Option<Command>,
 }
 
-#[cfg(target_os = "linux")]
-#[derive(clap::Subcommand)]
+#[derive(Subcommand)]
 enum Command {
     /// Read smsbridge.toml from standard input and forward SMS for one modem.
+    #[cfg(target_os = "linux")]
     Run {
         /// Registered modem name. Omit to use the [standalone] section.
         name: Option<String>,
     },
+    /// Manage registered modems and their systemd services.
+    #[command(subcommand)]
+    Device(Device),
+}
+
+#[derive(Subcommand)]
+pub enum Device {
+    /// Register, enable and start one modem.
+    ///
+    /// Specify an AT port with --port or SMSBRIDGE_SERIAL_PORT. For scripts, set
+    /// SMSBRIDGE_WEBHOOK_URL or pipe the URL on standard input. Registration
+    /// starts processing existing SMS immediately.
+    Add {
+        /// Short instance name, for example modem1.
+        name: String,
+        /// Serial device for AT commands. Overrides SMSBRIDGE_SERIAL_PORT.
+        #[arg(long)]
+        port: Option<String>,
+        /// Unique SIM phone number or label, or set SMSBRIDGE_RECEIVER.
+        #[arg(long)]
+        receiver: Option<String>,
+    },
+    /// Show registered device names, serial ports and service states.
+    List,
+    /// Stop and disable a modem and delete its configuration.
+    Remove { name: String },
 }
 
 pub fn run() -> Result<()> {
@@ -44,11 +69,12 @@ pub fn run() -> Result<()> {
         Ok(args) => args,
         Err(error) if !error.use_stderr() => return Ok(error.print()?),
         // Parser errors can echo unrecognized arguments, including secrets.
-        Err(_) => bail!("unexpected arguments, see --help"),
+        Err(_) => bail!("unexpected arguments, see --help or device --help"),
     };
     #[cfg(target_os = "linux")]
     match args.command {
         Some(Command::Run { name }) => crate::run(crate::registry::from_stdin(name.as_deref())?),
+        Some(Command::Device(command)) => crate::install::device::run(command),
         None if args.install => crate::install::run(),
         None => bail!("unexpected arguments, see --help"),
     }

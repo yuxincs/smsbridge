@@ -1,4 +1,7 @@
 //! The installer intentionally writes files. Stage them away from the host system.
+#[path = "devices.rs"]
+mod devices;
+
 use std::{
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},

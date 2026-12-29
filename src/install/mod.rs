@@ -1,4 +1,5 @@
 //! Explicit Linux administration. The bridge never enters this code.
+pub mod device;
 mod migrate;
 
 use std::{
@@ -105,6 +106,7 @@ pub fn run() -> Result<()> {
     systemctl(ctl, &["daemon-reload"])?;
     println!("Installed smsbridge.service and smsbridge@.service.");
     println!("Configuration is in /etc/smsbridge.toml.");
+    println!("Run sudo smsbridge device add NAME --port PATH for each modem.");
     println!("Restart running services to apply upgrades.");
     Ok(())
 }

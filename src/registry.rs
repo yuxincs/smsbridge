@@ -12,6 +12,7 @@ use toml_edit::{DocumentMut, Item, Table};
 use crate::config::{Config, Settings};
 
 pub struct Registry {
+    pub document: DocumentMut,
     pub devices: BTreeMap<String, Config>,
     pub standalone: Option<Config>,
 }
@@ -40,6 +41,7 @@ impl Registry {
             }
         }
         Ok(Self {
+            document,
             devices,
             standalone,
         })

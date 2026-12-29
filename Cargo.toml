@@ -39,6 +39,7 @@ sha2 = "0.10"
 signal-hook = "0.3"
 
 [target.'cfg(target_os = "linux")'.dependencies]
+rpassword = "7"
 rustix = { version = "1", features = ["process", "stdio"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"

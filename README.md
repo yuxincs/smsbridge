@@ -45,13 +45,47 @@ On Debian or Armbian running systemd, install from the directory containing the 
 sudo ./smsbridge --install
 ```
 
-`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.toml` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation leaves existing services running. Only installation writes files. Forwarding keeps no application state on disk.
+`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.toml` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation leaves existing services running. Only explicit administration commands (`--install`, `device add` and `device remove`) write files. Forwarding and listing keep no application state on disk.
 
 For offline installation, set `DESTDIR` to the absolute path of a mounted Linux image that already contains systemd. The installer checks the image for the systemd executable and leaves the host service manager alone.
 
+### Register modems
+
+Use `smsbridge device add NAME --port PATH` once per modem. Choose a short name without personal information. Names can contain up to 21 letters, digits, hyphens or underscores and must start with a letter or digit.
+
+If migrating from the standalone service, run `sudo systemctl stop smsbridge.service && sudo systemctl disable smsbridge.service` before reusing its port. **Registration starts forwarding existing messages immediately.** Check that the port, SIM and webhook belong together. The bridge deletes each SMS on the modem after successful delivery.
+
+```sh
+sudo smsbridge device add modem1 --port /dev/ttyUSB1
+sudo smsbridge device add modem2 --port /dev/ttyUSB6
+sudo smsbridge device list
+```
+
+Choose the modem's AT port, preferably a stable `/dev/serial/by-id/` link. Enter a unique receiver (the SIM’s phone number or a label) and the webhook URL at the hidden prompts. Multiple modems can use the same webhook.
+
+`device add` writes a `[devices.NAME]` section to `/etc/smsbridge.toml`, enables [`smsbridge@NAME.service`](https://www.freedesktop.org/software/systemd/man/latest/systemd.unit.html#Specifiers) at boot and starts it immediately. It checks for duplicate names, ports and receivers, including aliases for connected ports. If the service fails to start, the registration stays in the file. After correcting the problem, run `sudo systemctl enable --now smsbridge@modem1.service`.
+
+`device list` shows the named registrations, their ports and the service states reported by systemd. An active service may still be waiting for its modem to reconnect.
+
+`device remove` stops and disables the selected service before removing its section. Other modems keep running.
+
+```sh
+sudo smsbridge device remove modem2
+```
+
+#### Scripted registration
+
+Offline and non-interactive registration require an explicit port. Supply `--port` and `--receiver` or set `SMSBRIDGE_SERIAL_PORT` and `SMSBRIDGE_RECEIVER` in the command's environment. Flags take precedence. Pass the URL through standard input or set `SMSBRIDGE_WEBHOOK_URL` in the command's environment. Keep secrets out of shell history. This example uses a label and assumes the URL is already stored in a shell variable.
+
+```sh
+printf '%s\n' "$SMSBRIDGE_WEBHOOK_URL" | sudo smsbridge device add modem3 --port /dev/ttyUSB6 --receiver office
+```
+
+For offline provisioning, set `DESTDIR` to the same installed image as for `--install`. The device commands edit only the image’s `/etc/smsbridge.toml`. Enable the desired instances after boot. The host's systemd is never contacted.
+
 ### Configuration
 
-All installed modems share **`/etc/smsbridge.toml`**. This plaintext file contains webhook URLs and receivers. Keep it owned by root with mode `0600`. Choose short device names without personal information. Check the port, receiver and webhook before starting a service. The bridge forwards existing messages and deletes them from the modem after successful delivery. An installation with two modems might look like this.
+All installed modems share **`/etc/smsbridge.toml`**. This plaintext file contains webhook URLs and receivers. Keep it owned by root with mode `0600`. An installation with two registered modems might look like this.
 
 ```toml
 [devices.modem1]
