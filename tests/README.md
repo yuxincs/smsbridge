@@ -1,6 +1,17 @@
 # End-to-end tests
 
-Run `cargo test --locked` to exercise the compiled `smsbridge` binary. [The CLI tests](cli.rs) check configuration errors, the HTTP startup warning and command-line options. The [scenario runner](e2e.rs) connects each process to a separate pseudo-terminal. All modems in a scenario share a loopback HTTP server. It gives the bridge an empty, read-only working directory and checks that it stays empty. No real modem or webhook is needed.
+Run `cargo test --locked` to exercise the compiled `smsbridge` binary. The [scenario runner](e2e.rs) executes each JSON script in order. Every input event has one entry at the same position in the output snapshot.
+
+Start with these examples.
+
+| Scenario                                                                                                             | What to review                                                                                                                         |
+| -------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| [SMS delivery](testdata/gsm-padding.input.json) · [transcript](testdata/gsm-padding.output.snap)                     | Initialize a modem, read one SMS, deliver it and verify the slot before deleting it.                                                   |
+| [Two devices](testdata/multiple-devices.input.json) · [transcript](testdata/multiple-devices.output.snap)            | Hold one modem's webhook response while the other forwards the same SMS independently.                                                 |
+| [Registration](testdata/registered-forwarding.input.json) · [transcript](testdata/registered-forwarding.output.snap) | Install in a temporary image, answer hidden prompts, run a service from the saved TOML, then remove it.                                |
+| [USB discovery](testdata/usb-discovery.input.json) · [transcript](testdata/usb-discovery.output.snap)                | Select one of two USB modems, start forwarding on the chosen port, check the list, cancel another registration and remove the service. |
+
+The runner uses a separate pseudo-terminal for each modem and one loopback HTTP server per scenario. Each bridge runs in an empty, read-only working directory. The [CLI tests](cli.rs) separately check invariants such as invalid UTF-8 handling, secret-free diagnostics, file permissions and concurrent configuration edits. These checks cannot be accepted by updating snapshots.
 
 ## Linux storage checks
 
@@ -18,19 +29,68 @@ The [installation tests](install.rs) run the compiled binary with `--install` an
 
 The [device tests](devices.rs) use the same image to exercise `device add`, `device list` and `device remove`. They check that `--port` takes precedence over `SMSBRIDGE_SERIAL_PORT` and that offline registration without a port fails before writing. They verify that simultaneous registrations preserve distinct devices, that edits retain comments and other settings and that removing one modem leaves the others intact. Malformed TOML and configuration errors must leave the original file unchanged and keep secrets out of diagnostics. Listings and rejected registrations run under the storage audit. Offline tests never start or stop host services.
 
+The default `"platform": "any"` runs on Linux and macOS. Use `"platform": "linux"` for staged installation and management with `DESTDIR`. Use `"platform": "usb"` to exercise interactive discovery, hot unplugging and automatic service startup. Both Linux modes are skipped on macOS.
+
+USB tests use `unshare` to create private Linux user and mount namespaces. They provide simulated sysfs and `/dev/serial/by-id/` entries backed by real pseudo-terminals. A [systemctl stand-in](systemctl.sh) records unit state in a private `/run`. The runner starts the actual `smsbridge run NAME` process with the saved configuration under the storage audit. No host services or real devices are used. These tests report a skip if `unshare` is unavailable, unprivileged namespace creation is blocked or the `/usr/bin/systemctl` mount point is missing.
+
 ## Add a scenario
 
-Copy [gsm-padding.input.json](testdata/gsm-padding.input.json) to `tests/testdata/<name>.input.json` and edit its steps. Use synthetic messages because the fixtures and failure diffs contain full SMS data.
+Create `tests/testdata/<name>.input.json`. Use synthetic phone numbers, messages and credentials. The fixtures, diffs and webhook payloads include full SMS data.
 
-The runner discovers each script automatically. Once the script completes, [Insta](https://insta.rs/) compares the recorded deliveries with `<name>.output.snap` in the same directory. The [example snapshot](testdata/gsm-padding.output.snap) has a short metadata header linking to the input, followed by a JSON array in delivery order. An empty array means no deliveries. A failed modem script cannot generate a replacement snapshot.
+```json
+{
+  "events": [
+    { "connect": "modem" },
+    "start",
+    { "expect": "AT+CMGL=4" },
+    { "send": ["OK"] },
+    "stop"
+  ]
+}
+```
 
-Each webhook event records the `destination`, request `path`, JSON `payload` and `idempotency_key` when present. The runner checks that the request is a JSON POST and omits the temporary server address. Each retry appears as a separate event. Other destinations can use the same array with their own fields.
+The runner finds new inputs automatically. [Insta](https://insta.rs/) compares the transcript with `<name>.output.snap` in the same directory. The snapshot has a short metadata header linking to the input, followed by a JSON array. The runner only submits a completed script to Insta. Unexpected commands, missing replies, unfinished prompts, unanswered HTTP requests and storage audit failures always fail the test.
 
 Run one scenario by its exact name.
 
 ```sh
 cargo test --locked --test e2e -- gsm-padding --exact
 ```
+
+## Events
+
+A modem name identifies the hardware in the script. It can differ from the registered service name. Connecting selects a modem. A registered service selects the modem whose port matches the saved configuration.
+
+| Event                                                  | Action and recorded result                                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"cli": ["device", "list"]}`                          | Run the binary with the given arguments. Capture stdout, stderr, exit code and any changes to the private configuration.                            |
+| `{"input": "1"}`                                       | Answer a prompt and record output up to the next prompt or exit. Use `"$WEBHOOK_URL"` for the test server. Hidden inputs are redacted.              |
+| `{"connect": "alpha"}`                                 | Create a modem and report its stable test path. Use `"$PORT"` as a CLI argument to pass the selected modem's actual port.                           |
+| `{"disconnect": "alpha"}`                              | Unplug the modem. This also works while the CLI waits for input.                                                                                    |
+| `{"device": "alpha"}`                                  | Select an existing modem for subsequent serial and webhook events.                                                                                  |
+| `"start"`                                              | Start a foreground bridge using environment settings. Record the initialization exchanges.                                                          |
+| `{"cli": ["run", "office"]}`                           | Start a registered service using the actual staged TOML file on standard input.                                                                     |
+| `"stop"` or `"restart"`                                | Stop the selected process cleanly or restart with fresh in-memory state. Script the next scan explicitly after a restart.                           |
+| `{"expect": "AT+CMGL=4"}`                              | Require this exact command from the bridge. Send the response in a later event.                                                                     |
+| `{"send": ["OK"]}`                                     | Write response lines or unsolicited notifications to the bridge.                                                                                    |
+| `{"at": {"command": "AT+CMGL=4", "reply": ["ERROR"]}}` | Expect a command and reply in one event.                                                                                                            |
+| `{"scan": []}`                                         | Answer an inbox scan. Include message objects to list messages and answer the subsequent reads.                                                     |
+| `{"notify": {"slot": 1, "pdu": "…"}}`                  | Indicate an incoming SMS and answer the read.                                                                                                       |
+| `{"read": {"slot": 1, "pdu": "…"}}`                    | Answer a read without sending a notification.                                                                                                       |
+| `{"delete": [1, 2]}`                                   | Require each verification read followed by its deletion. Only the order of complete pairs within this event is normalized by slot.                  |
+| `{"webhook": 200}`                                     | Capture the next JSON POST for the selected receiver and respond with this HTTP status.                                                             |
+| `"hold_webhook"` and `{"respond": 204}`                | Capture a request, then answer it later on the same modem. One request can be held per modem.                                                       |
+| `"quiet"`                                              | Wait 350 ms for unexpected commands on the selected modem and check for extra HTTP requests. The runner also checks for extra activity at shutdown. |
+
+Use complete hex PDUs including the SMSC length byte. Each exchange records the actual command and mock response. Each webhook attempt records the destination, path, JSON payload and idempotency key when present. The temporary server address is omitted.
+
+The following optional fields sit alongside `events`.
+
+- `"receivers": {"alpha": "+12025550101", "beta": "+12025550102"}` assigns receivers to foreground bridges. They default to no receiver.
+- `"heartbeat": true` enables foreground health reports and `"multipart_timeout_secs": 2` shortens the assembly timeout. Registered services use their own configuration.
+- `"manual_storage": true` leaves the storage queries after `AT+CNMI` to the script. By default the mock reports a single SIM store (`SM`).
+
+For `device add`, use consecutive `input` events for interactive prompts. A non-interactive add receives the test server URL on standard input and needs a receiver argument. An installation staged with `DESTDIR` also needs an explicit port.
 
 ## Format test data
 
@@ -51,29 +111,3 @@ cargo insta test --accept
 ```
 
 Commit the input and accepted snapshot together. The CLI is optional for normal test runs. Use `INSTA_UPDATE=no cargo test --locked` to check snapshots without creating pending files.
-
-## Script format
-
-The input object contains a `steps` array. By default one process runs with no configured receiver. Supply `"receivers": ["+12025550101", "+12025550102"]` alongside `steps` to start two processes. The [multiple devices scenario](testdata/multiple-devices.input.json) delivers the same PDU from the same slot on both modems while one webhook response is pending.
-
-Modem steps start on device 1. Webhook steps operate on the shared HTTP server. When several requests are held, `respond` answers the most recent one first.
-
-The runner handles modem initialization through `AT+CNMI` and reports a single SIM store (`SM`) by default. A message object contains a numeric `slot` and the complete hex `pdu`, including the SMSC length byte.
-
-| Step                                                   | What the mock does                                                                                          |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- |
-| `{"device": 2}`                                        | Select the second modem for subsequent serial operations and restarts.                                      |
-| `{"scan": []}`                                         | Answer the inbox scan. Supply message objects in the array to list SMS and answer each subsequent read.     |
-| `{"notify": {"slot": 1, "pdu": "…"}}`                  | Send a new-SMS notification for the SIM and answer the read.                                                |
-| `{"read": {"slot": 1, "pdu": "…"}}`                    | Answer a read without sending a notification.                                                               |
-| `{"delete": [1, 2]}`                                   | Require a verification read of each recorded message before its deletion. Accept either slot order.         |
-| `{"at": {"command": "AT+CMGL=4", "reply": ["ERROR"]}}` | Expect the exact AT command and send the given lines, including the final result.                           |
-| `{"send": ["RDY"]}`                                    | Send unsolicited lines.                                                                                     |
-| `{"webhook": 200}`                                     | Record the next HTTP request and respond with the specified status.                                         |
-| `"hold_webhook"` and `{"respond": 204}`                | Record a request and delay the response until the second step.                                              |
-| `"quiet"`                                              | Check for 350 ms that the bridge sends no commands or new requests. The runner also checks this at the end. |
-| `"restart"`                                            | Restart the selected bridge with fresh storage. Script the next modem scan explicitly.                      |
-
-Set `manual_storage` to `true` to script the storage queries yourself, `heartbeat` to `true` to enable health reports, or `multipart_timeout_secs` to shorten the real assembly timeout. These optional fields sit alongside `steps`.
-
-See [webhook retry](testdata/webhook-retry.input.json), [restart recovery](testdata/restart-after-failure.input.json) and [interleaved modem messages](testdata/interleaved-sms-indications.input.json) for longer scripts.

@@ -1,6 +1,21 @@
 ---
 source: tests/e2e.rs
-expression: deliveries
+expression: transcript
 input_file: tests/testdata/invalid-read-store.input.json
 ---
-[]
+[
+  {"connect": "modem", "port": "$PORT(modem)"},
+  {
+    "device": "modem",
+    "start": [
+      {"command": "AT", "reply": ["OK"]},
+      {"command": "AT+CMGF=0", "reply": ["OK"]},
+      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
+      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]}
+    ]
+  },
+  {
+    "at": [{"command": "AT+CPMS?", "reply": ["+CPMS: \"XX\",1,20,\"SM\",1,20,\"SM\",1,20", "OK"]}],
+    "device": "modem"
+  }
+]

@@ -1,0 +1,44 @@
+{
+  "platform": "linux",
+  "events": [
+    { "cli": ["--install"] },
+    { "connect": "office" },
+    {
+      "cli": [
+        "device",
+        "add",
+        "office",
+        "--port",
+        "$PORT",
+        "--receiver",
+        "+12025550101"
+      ]
+    },
+    {
+      "cli": [
+        "device",
+        "add",
+        "another",
+        "--port",
+        "$PORT",
+        "--receiver",
+        "+12025550102"
+      ]
+    },
+    {
+      "cli": [
+        "device",
+        "add",
+        "office",
+        "--port",
+        "$PORT",
+        "--receiver",
+        "+12025550102"
+      ]
+    },
+    { "cli": ["device", "list"] },
+    { "cli": ["device", "remove", "missing"] },
+    { "cli": ["device", "remove", "office"] },
+    { "disconnect": "office" }
+  ]
+}

@@ -1,5 +1,7 @@
 {
-  "steps": [
+  "events": [
+    { "connect": "modem" },
+    "start",
     { "scan": [] },
     {
       "notify": {

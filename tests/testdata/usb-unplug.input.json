@@ -1,0 +1,14 @@
+{
+  "platform": "usb",
+  "events": [
+    { "cli": ["--install"] },
+    { "cli": ["device", "add", "office"] },
+    { "connect": "office" },
+    { "cli": ["device", "add", "office"] },
+    { "input": "1" },
+    { "disconnect": "office" },
+    { "input": "+12025550101" },
+    { "input": "$WEBHOOK_URL" },
+    { "cli": ["device", "list"] }
+  ]
+}

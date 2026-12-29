@@ -1,0 +1,179 @@
+//! Run an interactive management command with its own controlling terminal.
+use std::{
+    os::{
+        fd::{AsFd, OwnedFd},
+        unix::process::CommandExt,
+    },
+    process::{Child, Command, Output, Stdio},
+    time::Instant,
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use rustix::{
+    event::{PollFd, PollFlags, poll},
+    io::{self, Errno},
+    process::{self, Pid, PidfdFlags},
+    pty::{self, OpenptFlags},
+    stdio,
+    termios::{self, OptionalActions},
+};
+
+use crate::TIMEOUT;
+
+// Management commands which write to the disposable image run outside the
+// storage audit. Bound their execution just like the interactive ones.
+pub fn run(mut cmd: Command) -> Result<Output> {
+    let mut child = cmd.spawn()?;
+    drop(cmd);
+    if let Err(error) = wait_for_exit(&child, Instant::now() + TIMEOUT) {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(error);
+    }
+    Ok(child.wait_with_output()?)
+}
+
+fn wait_for_exit(child: &Child, deadline: Instant) -> Result<()> {
+    let pid = process::pidfd_open(Pid::from_child(child), PidfdFlags::empty())?;
+    wait(&mut [PollFd::new(&pid, PollFlags::IN)], deadline)
+}
+
+pub struct Terminal {
+    master: OwnedFd,
+    child: Child,
+}
+
+pub struct Screen {
+    pub stdout: Vec<String>,
+    pub stderr: Vec<String>,
+    pub exit_code: Option<i32>,
+}
+
+impl Terminal {
+    pub fn spawn(mut cmd: Command) -> Result<Self> {
+        let flags = OpenptFlags::RDWR | OpenptFlags::NOCTTY | OpenptFlags::CLOEXEC;
+        let master = pty::openpt(flags)?;
+        pty::unlockpt(&master)?;
+        let slave = pty::ioctl_tiocgptpeer(&master, flags)?;
+        // rpassword prints its prompt before disabling echo. Start in raw
+        // mode so even an immediate reply stays out of the captured output.
+        let mut attrs = termios::tcgetattr(&slave)?;
+        attrs.make_raw();
+        termios::tcsetattr(&slave, OptionalActions::Now, &attrs)?;
+        cmd.stdin(slave.try_clone()?)
+            .stderr(slave)
+            .stdout(Stdio::piped());
+        // SAFETY: Only setsid and ioctl run between fork and exec. Connect
+        // /dev/tty to the same PTY as the child's stdin and stderr.
+        unsafe {
+            cmd.pre_exec(|| {
+                process::setsid()?;
+                process::ioctl_tiocsctty(stdio::stdin())?;
+                Ok(())
+            });
+        }
+        let terminal = Self {
+            master,
+            child: cmd.spawn()?,
+        };
+        io::ioctl_fionbio(&terminal.master, true)?;
+        io::ioctl_fionbio(terminal.child.stdout.as_ref().unwrap(), true)?;
+        Ok(terminal)
+    }
+
+    pub fn read(&mut self) -> Result<Screen> {
+        let deadline = Instant::now() + TIMEOUT;
+        let pipe = self.child.stdout.as_ref().unwrap();
+        let mut stdout = Vec::new();
+        let mut stderr = Vec::new();
+        let exit_code = loop {
+            let mut fds = Vec::with_capacity(2);
+            if drain(&self.master, &mut stderr, deadline)? {
+                fds.push(PollFd::new(&self.master, PollFlags::IN));
+            }
+            if drain(pipe, &mut stdout, deadline)? {
+                fds.push(PollFd::new(pipe, PollFlags::IN));
+            }
+            if stderr.ends_with(b" > ") {
+                break None;
+            }
+            if fds.is_empty() {
+                // Both output streams closed. Bound the wait for exit too.
+                wait_for_exit(&self.child, deadline)?;
+                break Some(
+                    self.child
+                        .wait()?
+                        .code()
+                        .context("command killed by signal")?,
+                );
+            }
+            wait(&mut fds, deadline)?;
+        };
+        Ok(Screen {
+            stdout: lines(&stdout)?,
+            // rpassword ends the previous prompt line after reading a reply.
+            stderr: lines(stderr.strip_prefix(b"\n").unwrap_or(&stderr))?,
+            exit_code,
+        })
+    }
+
+    pub fn input(&mut self, line: &str) -> Result<()> {
+        ensure!(
+            !line.contains(['\n', '\r']),
+            "expected a single terminal reply"
+        );
+        let deadline = Instant::now() + TIMEOUT;
+        let reply = format!("{line}\n");
+        let mut rest = reply.as_bytes();
+        while !rest.is_empty() {
+            wait(&mut [PollFd::new(&self.master, PollFlags::OUT)], deadline)?;
+            match io::write(&self.master, rest) {
+                Ok(0) => bail!("terminal closed during reply"),
+                Ok(n) => rest = &rest[n..],
+                Err(Errno::AGAIN | Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn wait(fds: &mut [PollFd<'_>], deadline: Instant) -> Result<()> {
+    loop {
+        let left = deadline
+            .checked_duration_since(Instant::now())
+            .context("terminal timed out")?;
+        match poll(fds, Some(&left.try_into()?)) {
+            Ok(0) => bail!("terminal timed out"),
+            Ok(_) => return Ok(()),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+// Return true if the stream is still open. Linux signals PTY hangup with EIO.
+fn drain(fd: &impl AsFd, bytes: &mut Vec<u8>, deadline: Instant) -> Result<bool> {
+    let mut buf = [0; 4096];
+    loop {
+        ensure!(Instant::now() < deadline, "terminal timed out");
+        match io::read(fd, &mut buf[..]) {
+            Ok(0) | Err(Errno::IO) => return Ok(false),
+            Ok(n) => bytes.extend_from_slice(&buf[..n]),
+            Err(Errno::AGAIN) => return Ok(true),
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn lines(bytes: &[u8]) -> Result<Vec<String>> {
+    Ok(str::from_utf8(bytes)?.lines().map(str::to_owned).collect())
+}

@@ -1,28 +1,94 @@
 ---
 source: tests/e2e.rs
-expression: deliveries
+expression: transcript
 input_file: tests/testdata/chinese-traditional-multipart.input.json
 ---
 [
+  {"connect": "modem", "port": "$PORT(modem)"},
   {
-    "destination": "webhook",
-    "idempotency_key": "47492a765425558c73dc33124a12379d7e1453e7f27cd2d48de4675bec3225ae",
-    "path": "/sms",
-    "payload": {
-      "content": "【列車通知】因沿線施工，您預訂的12月28日上午9時30分班次將延後20分鐘發車。請留意車站廣播及月臺資訊。如需改搭其他班次，請持原車票至服務櫃檯辦理，免收手續費。",
-      "date": "2026-12-25T12:34:56+08:00",
-      "multipart": {
-        "complete": true,
-        "missing_parts": [],
-        "parts_count": 2,
-        "received_parts": [
-          1,
-          2
-        ],
-        "reference": "82-2"
+    "device": "modem",
+    "start": [
+      {"command": "AT", "reply": ["OK"]},
+      {"command": "AT+CMGF=0", "reply": ["OK"]},
+      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
+      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
+      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
+      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
+    ]
+  },
+  {"device": "modem", "scan": [{"command": "AT+CMGL=4", "reply": ["OK"]}]},
+  {
+    "device": "modem",
+    "notify": [
+      {"send": ["+CMTI: \"SM\",5"]},
+      {
+        "command": "AT+CMGR=5",
+        "reply": [
+          "+CMGR: 1,,52",
+          "07915155100000F14405812143F500086221522143752324050003520202796881F3670D52D96AC36AAF8FA67406FF0C514D6536624B7E8C8CBB3002",
+          "OK"
+        ]
+      }
+    ]
+  },
+  {"device": "modem", "quiet": true},
+  {
+    "device": "modem",
+    "notify": [
+      {"send": ["+CMTI: \"SM\",2"]},
+      {
+        "command": "AT+CMGR=2",
+        "reply": [
+          "+CMGR: 1,,156",
+          "07915155100000F14405812143F50008622152214365238C050003520201301052178ECA901A77E5301156E06CBF7DDA65BD5DE5FF0C60A898108A0276840031003267080032003865E54E0A53480039664200330030520673ED6B215C075EF65F8C0032003052069418767C8ECA30028ACB7559610F8ECA7AD95EE364AD53CA670881FA8CC78A0A3002598297006539642D51764ED673ED6B21FF0C8ACB6301539F8ECA",
+          "OK"
+        ]
+      }
+    ]
+  },
+  {
+    "device": "modem",
+    "request": {
+      "destination": "webhook",
+      "idempotency_key": "47492a765425558c73dc33124a12379d7e1453e7f27cd2d48de4675bec3225ae",
+      "path": "/sms",
+      "payload": {
+        "content": "【列車通知】因沿線施工，您預訂的12月28日上午9時30分班次將延後20分鐘發車。請留意車站廣播及月臺資訊。如需改搭其他班次，請持原車票至服務櫃檯辦理，免收手續費。",
+        "date": "2026-12-25T12:34:56+08:00",
+        "multipart": {
+          "complete": true,
+          "missing_parts": [],
+          "parts_count": 2,
+          "received_parts": [1, 2],
+          "reference": "82-2"
+        },
+        "receiver": null,
+        "sender": "12345"
+      }
+    },
+    "webhook": 204
+  },
+  {
+    "delete": [
+      {
+        "command": "AT+CMGR=2",
+        "reply": [
+          "+CMGR: 1,,156",
+          "07915155100000F14405812143F50008622152214365238C050003520201301052178ECA901A77E5301156E06CBF7DDA65BD5DE5FF0C60A898108A0276840031003267080032003865E54E0A53480039664200330030520673ED6B215C075EF65F8C0032003052069418767C8ECA30028ACB7559610F8ECA7AD95EE364AD53CA670881FA8CC78A0A3002598297006539642D51764ED673ED6B21FF0C8ACB6301539F8ECA",
+          "OK"
+        ]
       },
-      "receiver": null,
-      "sender": "12345"
-    }
+      {"command": "AT+CMGD=2", "reply": ["OK"]},
+      {
+        "command": "AT+CMGR=5",
+        "reply": [
+          "+CMGR: 1,,52",
+          "07915155100000F14405812143F500086221522143752324050003520202796881F3670D52D96AC36AAF8FA67406FF0C514D6536624B7E8C8CBB3002",
+          "OK"
+        ]
+      },
+      {"command": "AT+CMGD=5", "reply": ["OK"]}
+    ],
+    "device": "modem"
   }
 ]

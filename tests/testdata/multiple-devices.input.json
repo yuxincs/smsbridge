@@ -1,8 +1,11 @@
 {
-  "receivers": ["+12025550101", "+12025550102"],
-  "steps": [
+  "receivers": { "office": "+12025550101", "home": "+12025550102" },
+  "events": [
+    { "connect": "office" },
+    "start",
     { "scan": [] },
-    { "device": 2 },
+    { "connect": "home" },
+    "start",
     { "scan": [] },
     {
       "notify": {
@@ -11,7 +14,7 @@
       }
     },
     "hold_webhook",
-    { "device": 1 },
+    { "device": "office" },
     {
       "notify": {
         "slot": 1,
@@ -20,7 +23,7 @@
     },
     { "webhook": 204 },
     { "delete": [1] },
-    { "device": 2 },
+    { "device": "home" },
     "quiet",
     { "respond": 200 },
     { "delete": [1] }

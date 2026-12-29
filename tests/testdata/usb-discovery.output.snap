@@ -1,0 +1,179 @@
+---
+source: tests/e2e.rs
+expression: transcript
+input_file: tests/testdata/usb-discovery.input.json
+---
+[
+  {
+    "cli": ["--install"],
+    "config": {"devices": {}, "mode": "0600"},
+    "exit_code": 0,
+    "stdout": [
+      "Installed smsbridge.service and smsbridge@.service.",
+      "Configuration is in /etc/smsbridge.toml.",
+      "Run sudo smsbridge device add NAME for each modem.",
+      "Restart running services to apply upgrades."
+    ]
+  },
+  {"cli": ["device", "list"], "exit_code": 0, "stdout": ["No devices registered."]},
+  {"connect": "alpha", "port": "/dev/serial/by-id/usb-smsbridge-alpha-if00-port0"},
+  {"connect": "spare", "port": "/dev/serial/by-id/usb-smsbridge-spare-if00-port0"},
+  {
+    "cli": ["device", "add", "office", "--receiver", "<redacted>"],
+    "probes": [
+      {
+        "device": "alpha",
+        "exchanges": [
+          {"command": "AT", "reply": ["OK"]},
+          {"command": "AT+CPIN?", "reply": ["+CPIN: READY", "OK"]},
+          {"command": "AT+CMGF=?", "reply": ["+CMGF: (0,1)", "OK"]},
+          {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]},
+          {"command": "AT+CNMI=?", "reply": ["+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)", "OK"]}
+        ]
+      },
+      {
+        "device": "spare",
+        "exchanges": [
+          {"command": "AT", "reply": ["OK"]},
+          {"command": "AT+CPIN?", "reply": ["+CPIN: READY", "OK"]},
+          {"command": "AT+CMGF=?", "reply": ["+CMGF: (0,1)", "OK"]},
+          {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]},
+          {"command": "AT+CNMI=?", "reply": ["+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)", "OK"]}
+        ]
+      }
+    ],
+    "stderr": [
+      "Checking USB modems…",
+      "  1. /dev/serial/by-id/usb-smsbridge-alpha-if00-port0",
+      "  2. /dev/serial/by-id/usb-smsbridge-spare-if00-port0",
+      "Choose a modem [1-2] or press Enter to cancel > "
+    ]
+  },
+  {
+    "input": "0",
+    "stderr": ["Choose one of the listed numbers.", "Choose a modem [1-2] or press Enter to cancel > "]
+  },
+  {"input": "1", "stderr": ["Webhook URL (hidden) > "]},
+  {
+    "config": {
+      "devices": {
+        "office": {
+          "port": "/dev/serial/by-id/usb-smsbridge-alpha-if00-port0",
+          "receiver": "<redacted>",
+          "webhook_url": "<redacted>"
+        }
+      },
+      "mode": "0600"
+    },
+    "exit_code": 0,
+    "input": "<redacted>",
+    "started": {
+      "office": {
+        "device": "alpha",
+        "exchanges": [
+          {"command": "AT", "reply": ["OK"]},
+          {"command": "AT+CMGF=0", "reply": ["OK"]},
+          {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
+          {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
+          {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
+          {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
+        ]
+      }
+    },
+    "stderr": ["Warning! HTTP webhook sends SMS data without TLS. Use HTTPS or a trusted encrypted tunnel."],
+    "stdout": ["Enabled and started smsbridge@office.service."]
+  },
+  {
+    "cli": ["device", "list"],
+    "exit_code": 0,
+    "stdout": [
+      "NAME    SERVICE       PORT",
+      "office  active        /dev/serial/by-id/usb-smsbridge-alpha-if00-port0"
+    ]
+  },
+  {"device": "alpha", "scan": [{"command": "AT+CMGL=4", "reply": ["OK"]}]},
+  {
+    "device": "alpha",
+    "request": {
+      "destination": "webhook",
+      "path": "/sms",
+      "payload": {"health": "ok", "receiver": "+12025550101"}
+    },
+    "webhook": 204
+  },
+  {
+    "device": "alpha",
+    "notify": [
+      {"send": ["+CMTI: \"SM\",1"]},
+      {
+        "command": "AT+CMGR=1",
+        "reply": [
+          "+CMGR: 1,,29",
+          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
+          "OK"
+        ]
+      }
+    ]
+  },
+  {
+    "device": "alpha",
+    "request": {
+      "destination": "webhook",
+      "idempotency_key": "9fa276795c4153013ec27ada096cf6ff8e6d2cfa902809d815ccd0f86af2b635",
+      "path": "/sms",
+      "payload": {
+        "content": "Code 123456",
+        "date": "2026-12-25T12:34:56+00:00",
+        "partial": false,
+        "receiver": "+12025550101",
+        "sender": "+15550102034"
+      }
+    },
+    "webhook": 204
+  },
+  {
+    "delete": [
+      {
+        "command": "AT+CMGR=1",
+        "reply": [
+          "+CMGR: 1,,29",
+          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
+          "OK"
+        ]
+      },
+      {"command": "AT+CMGD=1", "reply": ["OK"]}
+    ],
+    "device": "alpha"
+  },
+  {
+    "cli": ["device", "add", "spare"],
+    "probes": [
+      {
+        "device": "spare",
+        "exchanges": [
+          {"command": "AT", "reply": ["OK"]},
+          {"command": "AT+CPIN?", "reply": ["+CPIN: READY", "OK"]},
+          {"command": "AT+CMGF=?", "reply": ["+CMGF: (0,1)", "OK"]},
+          {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]},
+          {"command": "AT+CNMI=?", "reply": ["+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)", "OK"]}
+        ]
+      }
+    ],
+    "stderr": [
+      "Checking USB modems…",
+      "  1. /dev/serial/by-id/usb-smsbridge-spare-if00-port0",
+      "Choose a modem [1-1] or press Enter to cancel > "
+    ]
+  },
+  {"exit_code": 0, "input": "q"},
+  {
+    "cli": ["device", "remove", "office"],
+    "config": {"devices": {}, "mode": "0600"},
+    "exit_code": 0,
+    "stdout": ["Removed office."],
+    "stopped": {"office": {"exit_code": 0}}
+  },
+  {"cli": ["device", "list"], "exit_code": 0, "stdout": ["No devices registered."]},
+  {"disconnect": "spare"},
+  {"disconnect": "alpha"}
+]

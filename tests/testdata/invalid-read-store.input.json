@@ -1,6 +1,8 @@
 {
   "manual_storage": true,
-  "steps": [
+  "events": [
+    { "connect": "modem" },
+    "start",
     {
       "at": {
         "command": "AT+CPMS?",

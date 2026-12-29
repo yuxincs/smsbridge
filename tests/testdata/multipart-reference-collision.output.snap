@@ -1,50 +1,136 @@
 ---
 source: tests/e2e.rs
-expression: deliveries
+expression: transcript
 input_file: tests/testdata/multipart-reference-collision.input.json
 ---
 [
+  {"connect": "modem", "port": "$PORT(modem)"},
   {
-    "destination": "webhook",
-    "idempotency_key": "a91272fea322ceee9d7ec06a6391e1bf84522c0cf10df93695e6b3b04e0b6cda",
-    "path": "/sms",
-    "payload": {
-      "content": "<MISSING PART #1>1234",
-      "date": "2026-12-25T12:34:56+00:00",
-      "multipart": {
-        "complete": false,
-        "missing_parts": [
-          1
-        ],
-        "parts_count": 2,
-        "received_parts": [
-          2
-        ],
-        "reference": "4096-2"
-      },
-      "receiver": null,
-      "sender": "+15550102034"
-    }
+    "device": "modem",
+    "start": [
+      {"command": "AT", "reply": ["OK"]},
+      {"command": "AT+CMGF=0", "reply": ["OK"]},
+      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
+      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
+      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
+      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
+    ]
   },
   {
-    "destination": "webhook",
-    "idempotency_key": "89482e140234bc155030593bb2bf6a7f341e21cee29ecbaa1863f9bdaee8d691",
-    "path": "/sms",
-    "payload": {
-      "content": "验证码 1235",
-      "date": "2026-12-25T12:34:56+00:00",
-      "multipart": {
-        "complete": true,
-        "missing_parts": [],
-        "parts_count": 2,
-        "received_parts": [
-          1,
-          2
-        ],
-        "reference": "4096-2"
+    "device": "modem",
+    "scan": [
+      {
+        "command": "AT+CMGL=4",
+        "reply": [
+          "+CMGL: 1,1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
+          "+CMGL: 2,1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330035",
+          "+CMGL: 3,1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002019A8C8BC178010020",
+          "OK"
+        ]
       },
-      "receiver": null,
-      "sender": "+15550102034"
-    }
+      {
+        "command": "AT+CMGR=1",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
+          "OK"
+        ]
+      },
+      {
+        "command": "AT+CMGR=2",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330035",
+          "OK"
+        ]
+      },
+      {
+        "command": "AT+CMGR=3",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002019A8C8BC178010020",
+          "OK"
+        ]
+      }
+    ]
+  },
+  {
+    "device": "modem",
+    "request": {
+      "destination": "webhook",
+      "idempotency_key": "a91272fea322ceee9d7ec06a6391e1bf84522c0cf10df93695e6b3b04e0b6cda",
+      "path": "/sms",
+      "payload": {
+        "content": "<MISSING PART #1>1234",
+        "date": "2026-12-25T12:34:56+00:00",
+        "multipart": {
+          "complete": false,
+          "missing_parts": [1],
+          "parts_count": 2,
+          "received_parts": [2],
+          "reference": "4096-2"
+        },
+        "receiver": null,
+        "sender": "+15550102034"
+      }
+    },
+    "webhook": 200
+  },
+  {
+    "device": "modem",
+    "request": {
+      "destination": "webhook",
+      "idempotency_key": "89482e140234bc155030593bb2bf6a7f341e21cee29ecbaa1863f9bdaee8d691",
+      "path": "/sms",
+      "payload": {
+        "content": "验证码 1235",
+        "date": "2026-12-25T12:34:56+00:00",
+        "multipart": {
+          "complete": true,
+          "missing_parts": [],
+          "parts_count": 2,
+          "received_parts": [1, 2],
+          "reference": "4096-2"
+        },
+        "receiver": null,
+        "sender": "+15550102034"
+      }
+    },
+    "webhook": 200
+  },
+  {
+    "delete": [
+      {
+        "command": "AT+CMGR=1",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
+          "OK"
+        ]
+      },
+      {"command": "AT+CMGD=1", "reply": ["OK"]},
+      {
+        "command": "AT+CMGR=2",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330035",
+          "OK"
+        ]
+      },
+      {"command": "AT+CMGD=2", "reply": ["OK"]},
+      {
+        "command": "AT+CMGR=3",
+        "reply": [
+          "+CMGR: 1,,34",
+          "07915155100000F1440B915155102030F40008622152214365000F060804100002019A8C8BC178010020",
+          "OK"
+        ]
+      },
+      {"command": "AT+CMGD=3", "reply": ["OK"]}
+    ],
+    "device": "modem"
   }
 ]

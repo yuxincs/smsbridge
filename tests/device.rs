@@ -1,19 +1,19 @@
-//! A real smsbridge process connected to the slave side of a pseudo-terminal.
+//! Simulate one modem on a pseudo-terminal and record its serial traffic.
 use std::{
-    collections::{BTreeSet, HashMap},
-    fs,
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::{self, BufRead, BufReader, Write},
-    os::unix::fs::PermissionsExt,
-    process::Stdio,
     sync::Mutex,
     time::Duration,
 };
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
+use serde_json::{Value, json};
 use serialport::{SerialPort, TTYPort};
 
-use crate::{Script, TIMEOUT, trace};
+use crate::TIMEOUT;
+
+const STORES: &str = r#"+CPMS: ("SM"),("SM"),("SM")"#;
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,21 +34,28 @@ impl Sms {
             .checked_sub(1 + smsc)
             .context("short SMSC field")
     }
+
+    fn read_reply(&self) -> Result<[String; 3]> {
+        Ok([
+            format!("+CMGR: 1,,{}", self.len()?),
+            self.pdu.clone(),
+            "OK".into(),
+        ])
+    }
 }
 
-pub struct Bridge {
-    child: storage_audit::Child,
-    cwd: tempfile::TempDir,
-    modem: BufReader<TTYPort>,
-    // Keep a peer open while the process starts to avoid a PTY hangup.
+pub struct Modem {
+    port: String,
+    master: BufReader<TTYPort>,
+    // Keep the slave open between processes to prevent a PTY hangup.
     _peer: TTYPort,
     inbox: HashMap<u32, Sms>,
+    exchanges: Vec<Value>,
+    awaiting_reply: bool,
 }
 
-impl Bridge {
-    pub fn start(script: &Script, url: &str, receiver: Option<&str>) -> Result<Self> {
-        let cwd = tempfile::tempdir()?;
-        fs::set_permissions(cwd.path(), fs::Permissions::from_mode(0o500))?;
+impl Modem {
+    pub fn connect() -> Result<Self> {
         // On macOS, TTYPort::pair uses ptsname, which shares a static buffer.
         // Only PTY allocation needs to be serialized across the test threads.
         static PAIR: Mutex<()> = Mutex::new(());
@@ -57,84 +64,116 @@ impl Bridge {
             TTYPort::pair()?
         };
         master.set_timeout(TIMEOUT)?;
-        let tty = peer.name().context("unnamed PTY")?;
-        let child = trace::spawn(Some(tty), |cmd| {
-            cmd.current_dir(cwd.path())
-                .env("TMPDIR", cwd.path())
-                // The old database setting should never enable writes.
-                .env("SMSBRIDGE_DATABASE", cwd.path().join("legacy.sqlite3"))
-                .env(
-                    "SMSBRIDGE_HEALTH_INTERVAL_SECS",
-                    if script.heartbeat { "300" } else { "0" },
-                )
-                .env("SMSBRIDGE_WEBHOOK_URL", url)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(receiver) = receiver {
-                cmd.env("SMSBRIDGE_RECEIVER", receiver);
-            }
-            if let Some(timeout) = script.multipart_timeout_secs {
-                cmd.env("SMSBRIDGE_MULTIPART_TIMEOUT_SECS", timeout.to_string());
-            }
-            // macOS PTYs don't implement the hardware baud rate ioctl.
-            #[cfg(target_os = "macos")]
-            cmd.env("SMSBRIDGE_BAUD_RATE", "0");
-        })?;
-
-        let mut bridge = Self {
-            child,
-            cwd,
-            modem: BufReader::new(master),
+        Ok(Self {
+            port: peer.name().context("unnamed PTY")?,
+            master: BufReader::new(master),
             _peer: peer,
             inbox: HashMap::new(),
-        };
+            exchanges: Vec::new(),
+            awaiting_reply: false,
+        })
+    }
+
+    pub fn port(&self) -> &str {
+        &self.port
+    }
+
+    pub fn take_exchanges(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.exchanges)
+    }
+
+    pub fn initialize(&mut self, manual_storage: bool) -> Result<()> {
         for command in ["AT", "AT+CMGF=0", r#"AT+CSCS="IRA""#, "AT+CNMI=2,1,0,0,0"] {
-            bridge.expect(command)?;
-            bridge.send("OK")?;
+            self.at(command, &["OK".into()])?;
         }
-        if !script.manual_storage {
-            bridge.expect("AT+CPMS?")?;
-            bridge.send("+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20\r\nOK")?;
-            bridge.expect("AT+CPMS=?")?;
-            bridge.send("+CPMS: (\"SM\"),(\"SM\"),(\"SM\")\r\nOK")?;
+        if !manual_storage {
+            self.at(
+                "AT+CPMS?",
+                &[
+                    r#"+CPMS: "SM",0,20,"SM",0,20,"SM",0,20"#.into(),
+                    "OK".into(),
+                ],
+            )?;
+            self.at("AT+CPMS=?", &[STORES.into(), "OK".into()])?;
         }
-        Ok(bridge)
-    }
-
-    fn command(&mut self) -> Result<String> {
-        let mut line = String::new();
-        self.modem.read_line(&mut line)?;
-        Ok(line.trim().to_owned())
-    }
-
-    pub fn expect(&mut self, command: &str) -> Result<()> {
-        let actual = self
-            .command()
-            .with_context(|| format!("waiting for {command}"))?;
-        ensure!(actual == command, "expected {command}, received {actual:?}");
         Ok(())
     }
 
-    pub fn send(&mut self, lines: &str) -> Result<()> {
-        self.modem
+    #[cfg(target_os = "linux")]
+    pub fn probe(&mut self) -> Result<()> {
+        self.at("AT", &["OK".into()])?;
+        for (command, response) in [
+            ("AT+CPIN?", "+CPIN: READY"),
+            ("AT+CMGF=?", "+CMGF: (0,1)"),
+            ("AT+CPMS=?", STORES),
+            ("AT+CNMI=?", "+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)"),
+        ] {
+            self.at(command, &[response.into(), "OK".into()])?;
+        }
+        Ok(())
+    }
+
+    fn command(&mut self) -> Result<String> {
+        self.check_reply()?;
+        let mut line = String::new();
+        self.master
+            .read_line(&mut line)
+            .context("waiting for modem command")?;
+        let command = line
+            .strip_suffix("\r\n")
+            .context("incomplete modem command")?;
+        Ok(command.to_owned())
+    }
+
+    fn expect(&mut self, expected: &str) -> Result<String> {
+        let actual = self.command()?;
+        ensure!(
+            actual == expected,
+            "unexpected modem command, expected {expected}"
+        );
+        Ok(actual)
+    }
+
+    pub fn expect_command(&mut self, command: &str) -> Result<String> {
+        let actual = self.expect(command)?;
+        self.awaiting_reply = true;
+        Ok(actual)
+    }
+
+    pub fn check_reply(&self) -> Result<()> {
+        ensure!(!self.awaiting_reply, "missing reply to modem command");
+        Ok(())
+    }
+
+    pub fn send(&mut self, lines: &[String]) -> Result<()> {
+        ensure!(!lines.is_empty(), "empty modem response");
+        self.master
             .get_mut()
-            .write_all(format!("\r\n{lines}\r\n").as_bytes())?;
+            .write_all(format!("\r\n{}\r\n", lines.join("\r\n")).as_bytes())?;
+        self.awaiting_reply = false;
+        Ok(())
+    }
+
+    fn reply(&mut self, command: String, lines: &[String]) -> Result<Value> {
+        self.send(lines)?;
+        Ok(json!({"command": command, "reply": lines}))
+    }
+
+    pub fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
+        let actual = self.expect(command)?;
+        let exchange = self.reply(actual, reply)?;
+        self.exchanges.push(exchange);
         Ok(())
     }
 
     pub fn scan(&mut self, messages: &[Sms]) -> Result<()> {
-        self.expect("AT+CMGL=4")?;
-        let mut reply = String::new();
+        let mut reply = Vec::new();
         for sms in messages {
-            reply.push_str(&format!(
-                "+CMGL: {},1,,{}\r\n{}\r\n",
-                sms.slot,
-                sms.len()?,
-                sms.pdu
-            ));
+            reply.push(format!("+CMGL: {},1,,{}", sms.slot, sms.len()?));
+            reply.push(sms.pdu.clone());
         }
-        reply.push_str("OK");
-        self.send(&reply)?;
+        reply.push("OK".into());
+        self.at("AT+CMGL=4", &reply)?;
         for sms in messages {
             self.read(sms)?;
         }
@@ -142,71 +181,58 @@ impl Bridge {
     }
 
     pub fn notify(&mut self, sms: &Sms) -> Result<()> {
-        self.send(&format!("+CMTI: \"SM\",{}", sms.slot))?;
+        self.check_reply()?;
+        let lines = [format!(r#"+CMTI: "SM",{}"#, sms.slot)];
+        self.send(&lines)?;
+        self.exchanges.push(json!({"send": lines}));
         self.read(sms)
     }
 
-    fn answer_read(&mut self, sms: &Sms) -> Result<()> {
-        self.send(&format!("+CMGR: 1,,{}\r\n{}\r\nOK", sms.len()?, sms.pdu))
-    }
-
     pub fn read(&mut self, sms: &Sms) -> Result<()> {
-        self.expect(&format!("AT+CMGR={}", sms.slot))?;
-        self.answer_read(sms)?;
+        self.at(&format!("AT+CMGR={}", sms.slot), &sms.read_reply()?)?;
         self.inbox.insert(sms.slot, sms.clone());
         Ok(())
     }
 
     pub fn delete(&mut self, slots: &[u32]) -> Result<()> {
-        // A multipart delivery may free its slots in any order. Each must
-        // still be re-read and deleted exactly once.
+        // Verify each read/delete pair in wire order. Only the relative order
+        // between complete pairs is unspecified for a multipart delivery.
         let mut remaining: BTreeSet<u32> = slots.iter().copied().collect();
         ensure!(
             !remaining.is_empty() && slots.len() == remaining.len(),
             "expected distinct slots"
         );
+        let mut pairs = BTreeMap::new();
         while !remaining.is_empty() {
             let cmd = self.command()?;
             let n: u32 = cmd
                 .strip_prefix("AT+CMGR=")
-                .with_context(|| format!("expected verification read, received {cmd:?}"))?
+                .context("expected verification read")?
                 .parse()?;
-            ensure!(remaining.remove(&n), "unexpected verification of slot {n}");
-            let sms = self
-                .inbox
-                .remove(&n)
-                .with_context(|| format!("no recorded SMS for slot {n}"))?;
-            self.answer_read(&sms)?;
-            self.expect(&format!("AT+CMGD={n}"))?;
-            self.send("OK")?;
+            ensure!(
+                cmd == format!("AT+CMGR={n}") && remaining.remove(&n),
+                "unexpected verification read"
+            );
+            let sms = self.inbox.remove(&n).context("no recorded SMS for slot")?;
+            let read = self.reply(cmd, &sms.read_reply()?)?;
+            let delete = self.expect(&format!("AT+CMGD={n}"))?;
+            let deleted = self.reply(delete, &["OK".into()])?;
+            pairs.insert(n, [read, deleted]);
         }
+        self.exchanges.extend(pairs.into_values().flatten());
         Ok(())
     }
 
     pub fn quiet(&mut self) -> Result<()> {
-        self.modem
+        self.master
             .get_mut()
             .set_timeout(Duration::from_millis(350))?;
-        match self.modem.fill_buf() {
+        match self.master.fill_buf() {
             Err(e) if e.kind() == io::ErrorKind::TimedOut => {}
             Err(e) => return Err(e.into()),
-            Ok(bytes) => bail!(
-                "unexpected modem command: {:?}",
-                String::from_utf8_lossy(bytes)
-            ),
+            Ok(_) => bail!("unexpected modem activity"),
         }
-        self.modem.get_mut().set_timeout(TIMEOUT)?;
-        Ok(())
-    }
-
-    pub fn stop(&mut self) -> Result<()> {
-        self.child.terminate()?;
-        let status = self.child.wait(TIMEOUT)?.status;
-        ensure!(status.success(), "bridge exited with {status}");
-        ensure!(
-            self.cwd.path().read_dir()?.next().is_none(),
-            "bridge wrote files"
-        );
+        self.master.get_mut().set_timeout(TIMEOUT)?;
         Ok(())
     }
 }

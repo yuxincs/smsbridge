@@ -1,6 +1,8 @@
 {
   "heartbeat": true,
-  "steps": [
+  "events": [
+    { "connect": "modem" },
+    "start",
     { "scan": [] },
     "hold_webhook",
     {

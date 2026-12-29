@@ -46,12 +46,15 @@ tempfile = "3"
 toml_edit = { version = "0.25", features = ["serde"] }
 
 [dev-dependencies]
-insta = { version = "1.49", features = ["json"] }
+insta = "1.49"
 libtest-mimic = "0.8"
 serde = { version = "1", features = ["derive"] }
 storage-audit = { path = "tests/storage-audit" }
 tempfile = "3"
 tiny_http = "0.12"
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+rustix = { version = "1", features = ["pty", "termios", "event"] }
 
 [profile.release]
 lto = "thin"

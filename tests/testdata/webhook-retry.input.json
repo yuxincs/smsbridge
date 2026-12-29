@@ -1,6 +1,8 @@
 {
-  "receivers": ["+12025550101"],
-  "steps": [
+  "receivers": { "modem": "+12025550101" },
+  "events": [
+    { "connect": "modem" },
+    "start",
     {
       "scan": [
         {

@@ -1,6 +1,8 @@
 {
   "multipart_timeout_secs": 1,
-  "steps": [
+  "events": [
+    { "connect": "modem" },
+    "start",
     {
       "scan": [
         {

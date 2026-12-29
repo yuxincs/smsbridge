@@ -1,129 +1,99 @@
-//! Each scenario runs a fresh bridge process for each simulated modem.
+//! Each JSON script drives the real executable. Only a completed run can
+//! produce a snapshot, even when INSTA_UPDATE=always is set.
+mod commands;
 mod device;
+mod events;
+#[cfg(target_os = "linux")]
+mod terminal;
 mod trace;
+#[cfg(target_os = "linux")]
+mod usb;
 mod webhook;
 
 use std::{collections::BTreeSet, fs, path::Path, process::ExitCode, time::Duration};
 
 use anyhow::{Context, Result, ensure};
-use libtest_mimic::{Arguments, Trial};
-use serde::Deserialize;
-use serde_json::Value;
+use libtest_mimic::{Arguments, Completion, Trial};
 
-use device::{Bridge, Sms};
-use webhook::Webhook;
+use serde_json::{Value, json};
+
+use events::{Platform, Script};
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testdata");
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Script {
-    #[serde(default)]
-    receivers: Vec<String>,
-    #[serde(default)]
-    heartbeat: bool,
-    #[serde(default)]
-    manual_storage: bool,
-    multipart_timeout_secs: Option<u32>,
-    steps: Vec<Step>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-enum Step {
-    Device(usize),
-    Scan(Vec<Sms>),
-    Notify(Sms),
-    Read(Sms),
-    Delete(Vec<u32>),
-    At { command: String, reply: Vec<String> },
-    Send(Vec<String>),
-    Webhook(u16),
-    HoldWebhook,
-    Respond(u16),
-    Quiet,
-    Restart,
-}
-
-fn run(script: Script) -> Result<Vec<Value>> {
-    ensure!(!script.steps.is_empty(), "empty device script");
-    let mut hook = Webhook::new()?;
-    let url = hook.url();
-    let start = |index| {
-        Bridge::start(
-            &script,
-            &url,
-            script.receivers.get(index).map(String::as_str),
-        )
-    };
-    let count = script.receivers.len().max(1);
-    let mut devices = (0..count).map(start).collect::<Result<Vec<_>>>()?;
-    let mut selected = 0;
-    for (index, step) in script.steps.iter().enumerate() {
-        let bridge = &mut devices[selected];
-        let result = (|| match step {
-            Step::Device(number) => {
-                ensure!((1..=count).contains(number), "unknown modem {number}");
-                selected = number - 1;
-                Ok(())
-            }
-            Step::Scan(messages) => bridge.scan(messages),
-            Step::Notify(sms) => bridge.notify(sms),
-            Step::Read(sms) => bridge.read(sms),
-            Step::Delete(slots) => bridge.delete(slots),
-            Step::At { command, reply } => {
-                bridge.expect(command)?;
-                bridge.send(&reply.join("\r\n"))
-            }
-            Step::Send(lines) => bridge.send(&lines.join("\r\n")),
-            Step::Webhook(status) => {
-                hook.receive()?;
-                hook.respond(*status)
-            }
-            Step::HoldWebhook => hook.receive(),
-            Step::Respond(status) => hook.respond(*status),
-            Step::Quiet => {
-                bridge.quiet()?;
-                hook.quiet()
-            }
-            Step::Restart => {
-                hook.check_complete()?;
-                bridge.stop()?;
-                *bridge = start(selected)?;
-                Ok(())
-            }
-        })();
-        result.with_context(|| format!("step {}: {step:?}", index + 1))?;
-    }
-    hook.check_complete()?;
-    for bridge in &mut devices {
-        bridge.quiet()?;
-        bridge.stop()?;
-    }
-    hook.quiet()?;
-    Ok(hook.events)
-}
-
-fn scenario(name: &str) -> Result<()> {
+fn scenario(name: &str) -> Result<Completion> {
     let input = Path::new(TEST_DATA_DIR).join(format!("{name}.input.json"));
-    let script =
-        serde_json::from_slice(&fs::read(&input).with_context(|| input.display().to_string())?)
-            .with_context(|| input.display().to_string())?;
-
-    // Only a completed device script can produce a snapshot for review.
-    let deliveries = run(script)?;
+    let bytes = fs::read(&input).with_context(|| input.display().to_string())?;
+    let script: Script =
+        serde_json::from_slice(&bytes).with_context(|| input.display().to_string())?;
+    let transcript = match script.platform {
+        Platform::Any => events::run(script, None)?,
+        #[cfg(target_os = "linux")]
+        Platform::Linux => events::run(script, None)?,
+        #[cfg(target_os = "linux")]
+        Platform::Usb => {
+            let Some(events) = usb::run(&input)? else {
+                return Ok(Completion::ignored_with(
+                    "requires systemctl as a mount point and unprivileged Linux user and mount namespaces",
+                ));
+            };
+            events
+        }
+        #[cfg(not(target_os = "linux"))]
+        Platform::Linux | Platform::Usb => return Ok(Completion::ignored_with("requires Linux")),
+    };
+    let transcript = format_json(&Value::Array(transcript), 0);
     insta::with_settings!({
         snapshot_path => TEST_DATA_DIR,
         prepend_module_to_snapshot => false,
         input_file => &input,
     }, {
-        insta::assert_json_snapshot!(format!("{name}.output"), deliveries);
+        insta::assert_snapshot!(format!("{name}.output"), transcript);
     });
-    Ok(())
+    Ok(Completion::Completed)
+}
+
+// Keep each short command/reply pair together. Long replies and payloads
+// expand so that changing one field produces a small, readable snapshot diff.
+fn format_json(value: &Value, depth: usize) -> String {
+    let (open, parts, close) = match value {
+        Value::Array(items) => (
+            "[",
+            items
+                .iter()
+                .map(|v| format_json(v, depth + 1))
+                .collect::<Vec<_>>(),
+            "]",
+        ),
+        Value::Object(fields) => (
+            "{",
+            fields
+                .iter()
+                .map(|(k, v)| format!("{}: {}", json!(k), format_json(v, depth + 1)))
+                .collect(),
+            "}",
+        ),
+        _ => return value.to_string(),
+    };
+    let line = format!("{open}{}{close}", parts.join(", "));
+    if depth > 0 && !line.contains('\n') && depth * 2 + line.chars().count() <= 100 {
+        return line;
+    }
+    let indent = "  ".repeat(depth);
+    let body = parts.join(&format!(",\n{indent}  "));
+    format!("{open}\n{indent}  {body}\n{indent}{close}")
 }
 
 fn main() -> Result<ExitCode> {
+    #[cfg(target_os = "linux")]
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--isolated-usb")
+    {
+        usb::isolated()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     let args = Arguments::from_args();
     // Discover both sides so an orphaned output or a typo fails loudly.
     let mut names = BTreeSet::new();
@@ -143,7 +113,7 @@ fn main() -> Result<ExitCode> {
     let tests = names
         .into_iter()
         .map(|name| {
-            Trial::test(name.clone(), move || {
+            Trial::ignorable_test(name.clone(), move || {
                 scenario(&name).map_err(|e| format!("{e:#}").into())
             })
         })

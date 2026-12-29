@@ -1,6 +1,21 @@
 ---
 source: tests/e2e.rs
-expression: deliveries
+expression: transcript
 input_file: tests/testdata/rejected-store-switch.input.json
 ---
-[]
+[
+  {"connect": "modem", "port": "$PORT(modem)"},
+  {
+    "device": "modem",
+    "start": [
+      {"command": "AT", "reply": ["OK"]},
+      {"command": "AT+CMGF=0", "reply": ["OK"]},
+      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
+      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
+      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
+      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
+    ]
+  },
+  {"at": [{"command": "AT+CMGL=4", "reply": ["+CMTI: \"ME\",1", "OK"]}], "device": "modem"},
+  {"at": [{"command": "AT+CPMS=\"ME\"", "reply": ["+CMS ERROR: 302"]}], "device": "modem"}
+]
