@@ -12,18 +12,10 @@ use std::{
 
 use anyhow::Result;
 
+use crate::fixture::systemd_image;
+
 const EXE: &str = env!("CARGO_BIN_EXE_smsbridge");
 const SECRET: &str = "https://example.invalid/private-webhook";
-
-fn systemd_image() -> Result<tempfile::TempDir> {
-    let dir = tempfile::tempdir()?;
-    let manager = dir.path().join("usr/lib/systemd/systemd");
-    fs::create_dir_all(manager.parent().unwrap())?;
-    // The installer may inspect a target image, but must never run its binaries.
-    fs::write(&manager, "#!/bin/sh\nexit 1\n")?;
-    fs::set_permissions(manager, fs::Permissions::from_mode(0o755))?;
-    Ok(dir)
-}
 
 fn install(executable: &Path, root: &Path) -> Result<Output> {
     let output = Command::new(executable)

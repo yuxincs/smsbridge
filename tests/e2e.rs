@@ -3,6 +3,7 @@
 mod commands;
 mod device;
 mod events;
+mod fixture;
 #[cfg(target_os = "linux")]
 mod terminal;
 mod trace;

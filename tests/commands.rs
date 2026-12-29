@@ -43,23 +43,12 @@ pub struct Commands {
 
 impl Commands {
     pub fn new(usb: Option<PathBuf>, url: &str) -> Result<Self> {
-        let image = if usb.is_none() {
-            let image = tempfile::tempdir()?;
-            #[cfg(target_os = "linux")]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let stub = image.path().join("usr/lib/systemd/systemd");
-                fs::create_dir_all(stub.parent().unwrap())?;
-                fs::write(&stub, "#!/bin/sh\nexit 1\n")?;
-                fs::set_permissions(stub, fs::Permissions::from_mode(0o755))?;
+        let (root, image) = match usb {
+            Some(root) => (root, None),
+            None => {
+                let image = crate::fixture::systemd_image()?;
+                (image.path().to_owned(), Some(image))
             }
-            Some(image)
-        } else {
-            None
-        };
-        let root = match &image {
-            Some(dir) => dir.path().to_owned(),
-            None => usb.context("missing USB root")?,
         };
         Ok(Self {
             registrations: BTreeMap::new(),

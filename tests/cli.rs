@@ -1,5 +1,7 @@
 //! Check startup behavior by launching the real binary.
 #[cfg(target_os = "linux")]
+mod fixture;
+#[cfg(target_os = "linux")]
 mod install;
 mod trace;
 
