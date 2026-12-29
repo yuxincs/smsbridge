@@ -8,10 +8,9 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use serialport::{SerialPort, TTYPort};
 
-use crate::TIMEOUT;
+use crate::{TIMEOUT, transcript::Step};
 
 const STORES: &str = r#"+CPMS: ("SM"),("SM"),("SM")"#;
 
@@ -50,7 +49,6 @@ pub struct Modem {
     // Keep the slave open between processes to prevent a PTY hangup.
     _peer: TTYPort,
     inbox: HashMap<u32, Sms>,
-    exchanges: Vec<Value>,
     awaiting_reply: bool,
 }
 
@@ -69,7 +67,6 @@ impl Modem {
             master: BufReader::new(master),
             _peer: peer,
             inbox: HashMap::new(),
-            exchanges: Vec::new(),
             awaiting_reply: false,
         })
     }
@@ -78,13 +75,9 @@ impl Modem {
         &self.port
     }
 
-    pub fn take_exchanges(&mut self) -> Vec<Value> {
-        std::mem::take(&mut self.exchanges)
-    }
-
-    pub fn initialize(&mut self, manual_storage: bool) -> Result<()> {
+    pub fn initialize(&mut self, manual_storage: bool, out: &mut Step<'_>) -> Result<()> {
         for command in ["AT", "AT+CMGF=0", r#"AT+CSCS="IRA""#, "AT+CNMI=2,1,0,0,0"] {
-            self.at(command, &["OK".into()])?;
+            self.at(command, &["OK".into()], out)?;
         }
         if !manual_storage {
             self.at(
@@ -93,22 +86,23 @@ impl Modem {
                     r#"+CPMS: "SM",0,20,"SM",0,20,"SM",0,20"#.into(),
                     "OK".into(),
                 ],
+                out,
             )?;
-            self.at("AT+CPMS=?", &[STORES.into(), "OK".into()])?;
+            self.at("AT+CPMS=?", &[STORES.into(), "OK".into()], out)?;
         }
         Ok(())
     }
 
     #[cfg(target_os = "linux")]
-    pub fn probe(&mut self) -> Result<()> {
-        self.at("AT", &["OK".into()])?;
+    pub fn probe(&mut self, out: &mut Step<'_>) -> Result<()> {
+        self.at("AT", &["OK".into()], out)?;
         for (command, response) in [
             ("AT+CPIN?", "+CPIN: READY"),
             ("AT+CMGF=?", "+CMGF: (0,1)"),
             ("AT+CPMS=?", STORES),
             ("AT+CNMI=?", "+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)"),
         ] {
-            self.at(command, &[response.into(), "OK".into()])?;
+            self.at(command, &[response.into(), "OK".into()], out)?;
         }
         Ok(())
     }
@@ -125,19 +119,15 @@ impl Modem {
         Ok(command.to_owned())
     }
 
-    fn expect(&mut self, expected: &str) -> Result<String> {
+    pub fn expect_command(&mut self, expected: &str, out: &mut Step<'_>) -> Result<()> {
         let actual = self.command()?;
         ensure!(
             actual == expected,
             "unexpected modem command, expected {expected}"
         );
-        Ok(actual)
-    }
-
-    pub fn expect_command(&mut self, command: &str) -> Result<String> {
-        let actual = self.expect(command)?;
+        out.command(&actual);
         self.awaiting_reply = true;
-        Ok(actual)
+        Ok(())
     }
 
     pub fn check_reply(&self) -> Result<()> {
@@ -145,56 +135,49 @@ impl Modem {
         Ok(())
     }
 
-    pub fn send(&mut self, lines: &[String]) -> Result<()> {
+    pub fn send(&mut self, lines: &[String], out: &mut Step<'_>) -> Result<()> {
         ensure!(!lines.is_empty(), "empty modem response");
         self.master
             .get_mut()
             .write_all(format!("\r\n{}\r\n", lines.join("\r\n")).as_bytes())?;
+        out.reply(lines);
         self.awaiting_reply = false;
         Ok(())
     }
 
-    fn reply(&mut self, command: String, lines: &[String]) -> Result<Value> {
-        self.send(lines)?;
-        Ok(json!({"command": command, "reply": lines}))
+    pub fn at(&mut self, command: &str, reply: &[String], out: &mut Step<'_>) -> Result<()> {
+        self.expect_command(command, out)?;
+        self.send(reply, out)
     }
 
-    pub fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
-        let actual = self.expect(command)?;
-        let exchange = self.reply(actual, reply)?;
-        self.exchanges.push(exchange);
-        Ok(())
-    }
-
-    pub fn scan(&mut self, messages: &[Sms]) -> Result<()> {
+    pub fn scan(&mut self, messages: &[Sms], out: &mut Step<'_>) -> Result<()> {
         let mut reply = Vec::new();
         for sms in messages {
             reply.push(format!("+CMGL: {},1,,{}", sms.slot, sms.len()?));
             reply.push(sms.pdu.clone());
         }
         reply.push("OK".into());
-        self.at("AT+CMGL=4", &reply)?;
+        self.at("AT+CMGL=4", &reply, out)?;
         for sms in messages {
-            self.read(sms)?;
+            self.read(sms, out)?;
         }
         Ok(())
     }
 
-    pub fn notify(&mut self, sms: &Sms) -> Result<()> {
+    pub fn notify(&mut self, sms: &Sms, out: &mut Step<'_>) -> Result<()> {
         self.check_reply()?;
         let lines = [format!(r#"+CMTI: "SM",{}"#, sms.slot)];
-        self.send(&lines)?;
-        self.exchanges.push(json!({"send": lines}));
-        self.read(sms)
+        self.send(&lines, out)?;
+        self.read(sms, out)
     }
 
-    pub fn read(&mut self, sms: &Sms) -> Result<()> {
-        self.at(&format!("AT+CMGR={}", sms.slot), &sms.read_reply()?)?;
+    pub fn read(&mut self, sms: &Sms, out: &mut Step<'_>) -> Result<()> {
+        self.at(&format!("AT+CMGR={}", sms.slot), &sms.read_reply()?, out)?;
         self.inbox.insert(sms.slot, sms.clone());
         Ok(())
     }
 
-    pub fn delete(&mut self, slots: &[u32]) -> Result<()> {
+    pub fn delete(&mut self, slots: &[u32], out: &mut Step<'_>) -> Result<()> {
         // Verify each read/delete pair in wire order. Only the relative order
         // between complete pairs is unspecified for a multipart delivery.
         let mut remaining: BTreeSet<u32> = slots.iter().copied().collect();
@@ -214,12 +197,13 @@ impl Modem {
                 "unexpected verification read"
             );
             let sms = self.inbox.remove(&n).context("no recorded SMS for slot")?;
-            let read = self.reply(cmd, &sms.read_reply()?)?;
-            let delete = self.expect(&format!("AT+CMGD={n}"))?;
-            let deleted = self.reply(delete, &["OK".into()])?;
-            pairs.insert(n, [read, deleted]);
+            let mut pair = out.block();
+            pair.command(&cmd);
+            self.send(&sms.read_reply()?, &mut pair)?;
+            self.at(&format!("AT+CMGD={n}"), &["OK".into()], &mut pair)?;
+            pairs.insert(n, pair.lines);
         }
-        self.exchanges.extend(pairs.into_values().flatten());
+        out.lines.extend(pairs.into_values().flatten());
         Ok(())
     }
 

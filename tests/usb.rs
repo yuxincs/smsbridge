@@ -1,13 +1,13 @@
 //! Populate a disposable Linux USB tree. The runner owns its mount points.
 use std::{
-    env, fs, io,
+    env, fs,
+    io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
 
 use crate::events;
 
@@ -67,7 +67,7 @@ pub fn detach(root: &Path, name: &str, index: usize) -> Result<()> {
 
 // Re-exec just one scenario in private user and mount namespaces. The parent
 // remains responsible for comparing/accepting the snapshot and for cleanup.
-pub fn run(input: &Path) -> Result<Option<Vec<Value>>> {
+pub fn run(input: &Path) -> Result<Option<String>> {
     if !Path::new("/usr/bin/systemctl").is_file() {
         return Ok(None);
     }
@@ -106,7 +106,7 @@ pub fn run(input: &Path) -> Result<Option<Vec<Value>>> {
         return Ok(None);
     }
     ensure!(output.status.success(), "USB scenario failed: {diagnostic}");
-    Ok(Some(serde_json::from_slice(&output.stdout)?))
+    Ok(Some(String::from_utf8(output.stdout)?))
 }
 
 pub fn isolated() -> Result<()> {
@@ -132,6 +132,6 @@ pub fn isolated() -> Result<()> {
     }
     let script = serde_json::from_slice(&fs::read(input)?)?;
     let transcript = events::run(&script, Some(root))?;
-    serde_json::to_writer(io::stdout(), &transcript)?;
+    io::stdout().write_all(transcript.as_bytes())?;
     Ok(())
 }

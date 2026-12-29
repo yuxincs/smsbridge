@@ -33,17 +33,16 @@ fn scenario(name: &str) -> Result<Completion> {
         Platform::Linux => events::run(&script, None)?,
         #[cfg(target_os = "linux")]
         Platform::Usb => {
-            let Some(events) = usb::run(&input)? else {
+            let Some(transcript) = usb::run(&input)? else {
                 return Ok(Completion::ignored_with(
                     "requires systemctl as a mount point and unprivileged Linux user and mount namespaces",
                 ));
             };
-            events
+            transcript
         }
         #[cfg(not(target_os = "linux"))]
         Platform::Linux | Platform::Usb => return Ok(Completion::ignored_with("requires Linux")),
     };
-    let transcript = transcript::render(transcript, script.modem_lines());
     insta::with_settings!({
         snapshot_path => TEST_DATA_DIR,
         prepend_module_to_snapshot => false,

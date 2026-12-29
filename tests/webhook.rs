@@ -2,10 +2,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tiny_http::{Method, Request, Response, Server};
 
-use crate::TIMEOUT;
+use crate::{TIMEOUT, transcript::Step};
 
 pub struct Webhook {
     server: Server,
@@ -28,7 +28,12 @@ impl Webhook {
         format!("http://{}/sms", self.server.server_addr())
     }
 
-    pub fn receive(&mut self, device: &str, receiver: Option<&str>) -> Result<Value> {
+    pub fn receive(
+        &mut self,
+        device: &str,
+        receiver: Option<&str>,
+        out: &mut Step<'_>,
+    ) -> Result<()> {
         ensure!(
             !self.held.contains_key(device),
             "this modem already has a held request"
@@ -57,20 +62,14 @@ impl Webhook {
                 self.sensitive.insert(s.to_owned());
             }
         }
-        let mut event = json!({
-            "destination": "webhook",
-            "path": request.url(),
-            "payload": payload,
-        });
-        if let Some(key) = request
+        let key = request
             .headers()
             .iter()
             .find(|h| h.field.equiv("Idempotency-Key"))
-        {
-            event["idempotency_key"] = Value::from(key.value.as_str());
-        }
+            .map(|h| h.value.as_str());
+        out.webhook(request.url(), key, &payload);
         self.held.insert(device.to_owned(), request);
-        Ok(event)
+        Ok(())
     }
 
     pub fn respond(&mut self, device: &str, status: u16) -> Result<()> {

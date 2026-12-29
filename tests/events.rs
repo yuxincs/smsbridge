@@ -9,7 +9,6 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::{
@@ -17,6 +16,7 @@ use crate::{
     commands::Commands,
     device::{Modem, Sms},
     trace,
+    transcript::{self, Step},
     webhook::Webhook,
 };
 
@@ -69,7 +69,7 @@ enum Event {
 }
 
 impl Script {
-    pub fn modem_lines(&self) -> Vec<&str> {
+    fn modem_lines(&self) -> Vec<&str> {
         let mut lines = Vec::new();
         for event in &self.events {
             match event {
@@ -110,7 +110,7 @@ struct Runner<'a> {
     next_index: usize,
 }
 
-pub fn run(script: &Script, usb: Option<PathBuf>) -> Result<Vec<Value>> {
+pub fn run(script: &Script, usb: Option<PathBuf>) -> Result<String> {
     ensure!(!script.events.is_empty(), "empty event script");
     let hook = Webhook::new()?;
     let mut runner = Runner {
@@ -123,13 +123,15 @@ pub fn run(script: &Script, usb: Option<PathBuf>) -> Result<Vec<Value>> {
         #[cfg(target_os = "linux")]
         next_index: 0,
     };
-    let mut transcript = Vec::new();
+    let pdus = transcript::pdu_labels(script.modem_lines());
+    let mut steps = Vec::new();
     for (i, event) in script.events.iter().enumerate() {
         let input_follows = matches!(script.events.get(i + 1), Some(Event::Input(_)));
-        let entry = runner
-            .step(event, input_follows)
+        let mut out = Step::new(&pdus);
+        runner
+            .step(event, input_follows, &mut out)
             .with_context(|| format!("event {}", i + 1))?;
-        transcript.push(entry);
+        steps.push(out.finish(i + 1));
     }
     ensure!(!runner.commands.pending(), "script ended at a CLI prompt");
     runner.hook.check_complete()?;
@@ -143,11 +145,11 @@ pub fn run(script: &Script, usb: Option<PathBuf>) -> Result<Vec<Value>> {
         runner.stop(&name)?;
     }
     runner.hook.quiet()?;
-    Ok(transcript)
+    Ok(steps.join("\n\n"))
 }
 
 impl Runner<'_> {
-    fn step(&mut self, event: &Event, input_follows: bool) -> Result<Value> {
+    fn step(&mut self, event: &Event, input_follows: bool, out: &mut Step<'_>) -> Result<()> {
         if self.commands.pending() {
             ensure!(
                 matches!(
@@ -163,68 +165,76 @@ impl Runner<'_> {
                 .get(&name)
                 .context("start the selected modem first")
         };
-        let mut result = match event {
-            Event::Connect(name) => return self.connect(name),
-            Event::Disconnect(name) => return self.disconnect(name),
+        match event {
+            Event::Connect(name) => {
+                let port = self.connect(name)?;
+                out.title = format!("connect [{name}]  {port}");
+            }
+            Event::Disconnect(name) => {
+                self.disconnect(name)?;
+                out.device("disconnect", name);
+            }
             Event::Device(name) => {
                 ensure!(
                     self.devices.contains_key(name) || self.workers.contains_key(name),
                     "unknown modem"
                 );
                 self.selected.clone_from(name);
-                return Ok(json!({"event":"device","device":name}));
+                out.device("device", name);
             }
-            Event::Cli(args) => return self.cli(args, input_follows),
+            Event::Cli(args) => self.cli(args, input_follows, out)?,
             Event::Input(text) => {
-                let mut result = self.commands.input(text, &self.hook.url())?;
-                self.complete_cli(&mut result)?;
-                return Ok(result);
+                let exit = self.commands.input(text, &self.hook.url(), out)?;
+                self.complete_cli(exit, out)?;
             }
-            Event::Start => json!({"event":"start","exchanges":self.start(None)?}),
+            Event::Start => self.start(None, out.device("start", &name))?,
             Event::Stop => {
-                let mut stopped = self.stop(&name)?;
-                stopped["event"] = json!("stop");
-                stopped
+                let code = self.stop(&name)?;
+                out.title = format!("stop [{name}]  (exit {code})");
             }
             Event::Restart => {
                 let service = worker()?.service.clone();
                 self.stop(&name)?;
-                json!({"event":"restart","exchanges":self.start(service)?})
+                self.start(service, out.device("restart", &name))?;
             }
             Event::Webhook(status) => {
-                let request = self.hook.receive(&name, worker()?.receiver.as_deref())?;
+                self.hook.receive(
+                    &name,
+                    worker()?.receiver.as_deref(),
+                    out.device("webhook", &name),
+                )?;
                 self.hook.respond(&name, *status)?;
-                json!({"event":"webhook","status":status,"request":request})
+                out.title.push_str(&format!("  -> HTTP {status}"));
             }
             Event::HoldWebhook => {
-                let request = self.hook.receive(&name, worker()?.receiver.as_deref())?;
-                json!({"event":"hold_webhook","request":request})
+                self.hook.receive(
+                    &name,
+                    worker()?.receiver.as_deref(),
+                    out.device("hold_webhook", &name),
+                )?;
             }
             Event::Respond(status) => {
                 self.hook.respond(&name, *status)?;
-                json!({"event":"respond","status":status})
+                out.title = format!("respond [{name}]  -> HTTP {status}");
             }
             Event::Quiet => {
                 self.modem()?.quiet()?;
                 self.hook.quiet()?;
-                json!({"event":"quiet"})
+                out.device("quiet", &name);
             }
-            Event::Scan(messages) => self.exchange("scan", |m| m.scan(messages))?,
-            Event::Notify(sms) => self.exchange("notify", |m| m.notify(sms))?,
-            Event::Read(sms) => self.exchange("read", |m| m.read(sms))?,
-            Event::Delete(slots) => self.exchange("delete", |m| m.delete(slots))?,
-            Event::At { command, reply } => self.exchange("at", |m| m.at(command, reply))?,
-            Event::Expect(command) => {
-                let actual = self.modem()?.expect_command(command)?;
-                json!({"event":"expect","command":actual})
+            Event::Scan(messages) => self.modem()?.scan(messages, out.device("scan", &name))?,
+            Event::Notify(sms) => self.modem()?.notify(sms, out.device("notify", &name))?,
+            Event::Read(sms) => self.modem()?.read(sms, out.device("read", &name))?,
+            Event::Delete(slots) => self.modem()?.delete(slots, out.device("delete", &name))?,
+            Event::At { command, reply } => {
+                self.modem()?.at(command, reply, out.device("at", &name))?
             }
-            Event::Send(lines) => {
-                self.modem()?.send(lines)?;
-                json!({"event":"send","lines":lines})
-            }
-        };
-        result["device"] = json!(name);
-        Ok(result)
+            Event::Expect(command) => self
+                .modem()?
+                .expect_command(command, out.device("expect", &name))?,
+            Event::Send(lines) => self.modem()?.send(lines, out.device("send", &name))?,
+        }
+        Ok(())
     }
 
     fn modem(&mut self) -> Result<&mut Modem> {
@@ -239,17 +249,7 @@ impl Runner<'_> {
         Ok(&mut connection.modem)
     }
 
-    fn exchange(
-        &mut self,
-        kind: &str,
-        action: impl FnOnce(&mut Modem) -> Result<()>,
-    ) -> Result<Value> {
-        let modem = self.modem()?;
-        action(modem)?;
-        Ok(json!({"event":kind,"exchanges":modem.take_exchanges()}))
-    }
-
-    fn connect(&mut self, name: &str) -> Result<Value> {
+    fn connect(&mut self, name: &str) -> Result<String> {
         ensure!(
             !name.is_empty()
                 && name.len() <= 21
@@ -288,10 +288,10 @@ impl Runner<'_> {
             },
         );
         self.selected = name.to_owned();
-        Ok(json!({"event":"connect","device":name,"port":display}))
+        Ok(display)
     }
 
-    fn disconnect(&mut self, name: &str) -> Result<Value> {
+    fn disconnect(&mut self, name: &str) -> Result<()> {
         let mut connection = self
             .devices
             .remove(name)
@@ -302,10 +302,10 @@ impl Runner<'_> {
         if let Some(root) = self.commands.usb() {
             crate::usb::detach(root, name, connection.index)?;
         }
-        Ok(json!({"event":"disconnect","device":name}))
+        Ok(())
     }
 
-    fn start(&mut self, service: Option<String>) -> Result<Vec<Value>> {
+    fn start(&mut self, service: Option<String>, out: &mut Step<'_>) -> Result<()> {
         // Resolve a unit by the port actually saved by device add. Fixture
         // names identify hardware and need not match the systemd instance.
         let (receiver, registration) = if let Some(instance) = &service {
@@ -374,11 +374,10 @@ impl Runner<'_> {
                 service,
             },
         );
-        conn.modem.initialize(self.script.manual_storage)?;
-        Ok(conn.modem.take_exchanges())
+        conn.modem.initialize(self.script.manual_storage, out)
     }
 
-    fn stop(&mut self, name: &str) -> Result<Value> {
+    fn stop(&mut self, name: &str) -> Result<i32> {
         self.hook.check_device(name)?;
         let mut worker = self.workers.remove(name).context("bridge not running")?;
         if let Some(conn) = self.devices.get_mut(name) {
@@ -401,10 +400,10 @@ impl Runner<'_> {
             worker.cwd.path().read_dir()?.next().is_none(),
             "bridge wrote files"
         );
-        Ok(json!({"exit_code":output.status.code()}))
+        output.status.code().context("bridge killed by signal")
     }
 
-    fn cli(&mut self, args: &[String], input_follows: bool) -> Result<Value> {
+    fn cli(&mut self, args: &[String], input_follows: bool, out: &mut Step<'_>) -> Result<()> {
         ensure!(!args.is_empty(), "use start to launch a foreground bridge");
         if let [command, name] = args
             && command == "run"
@@ -413,8 +412,9 @@ impl Runner<'_> {
                 cfg!(target_os = "linux"),
                 "registered services require Linux"
             );
-            let start = self.start(Some(name.clone()))?;
-            return Ok(json!({"event":"cli","args":args,"device":self.selected,"exchanges":start}));
+            self.start(Some(name.clone()), out)?;
+            out.device("cli", &self.selected).cli(args);
+            return Ok(());
         }
         let discover = self.commands.usb().is_some()
             && matches!(args, [device,add,name,..] if device=="device" && add=="add" && !name.starts_with('-') && !self.commands.registrations.contains_key(name))
@@ -422,39 +422,49 @@ impl Runner<'_> {
                 .iter()
                 .any(|s| s == "--port" || s.starts_with("--port=") || s == "--help" || s == "-h");
         let port = self.devices.get(&self.selected).map(|c| c.port.as_str());
-        let mut entry =
+        let exit =
             self.commands
-                .start(args, port, &self.hook.url(), input_follows || discover)?;
+                .start(args, port, &self.hook.url(), input_follows || discover, out)?;
         #[cfg(target_os = "linux")]
-        if self.commands.pending() {
+        let exit = if self.commands.pending() {
             if discover {
-                let mut probes = Vec::new();
-                let mut devices = self.devices.iter_mut().collect::<Vec<_>>();
-                devices.sort_by_key(|(_, connection)| connection.index);
-                for (name, connection) in devices {
-                    if !self
-                        .commands
-                        .registrations
-                        .values()
-                        .any(|device| device.port == connection.port)
-                    {
-                        connection.modem.probe()?;
-                        probes.push(
-                            json!({"device":name, "exchanges":connection.modem.take_exchanges()}),
-                        );
-                    }
-                }
-                entry["probes"] = json!(probes);
+                self.probe(out)?;
             }
-            self.commands.prompt(&mut entry)?;
-        }
-        self.complete_cli(&mut entry)?;
-        Ok(entry)
+            self.commands.prompt(out)?
+        } else {
+            exit
+        };
+        self.complete_cli(exit, out)
     }
 
-    fn complete_cli(&mut self, entry: &mut Value) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    fn probe(&mut self, out: &mut Step<'_>) -> Result<()> {
+        let mut devices = self
+            .devices
+            .iter_mut()
+            .filter(|(_, conn)| {
+                !self
+                    .commands
+                    .registrations
+                    .values()
+                    .any(|d| d.port == conn.port)
+            })
+            .collect::<Vec<_>>();
+        devices.sort_by_key(|(_, conn)| conn.index);
+        if devices.is_empty() {
+            out.lines.push("probes  (none)".into());
+        }
+        for (name, conn) in devices {
+            let mut traffic = out.block();
+            conn.modem.probe(&mut traffic)?;
+            out.nested(format!("probe [{name}]"), traffic);
+        }
+        Ok(())
+    }
+
+    fn complete_cli(&mut self, exit: Option<i32>, out: &mut Step<'_>) -> Result<()> {
         if let Some(root) = self.commands.usb()
-            && entry["exit_code"] == 0
+            && exit == Some(0)
         {
             // systemctl records unit state in the isolated /run. Execute the
             // service processes here so the storage audit follows them.
@@ -476,12 +486,14 @@ impl Runner<'_> {
                 .collect::<Vec<_>>();
             for (name, unit) in running {
                 if !active.remove(&unit) {
-                    entry["stopped"][&unit] = self.stop(&name)?;
+                    let code = self.stop(&name)?;
+                    out.lines.push(format!("stopped {unit}  (exit {code})"));
                 }
             }
             for unit in active {
-                let start = self.start(Some(unit.clone()))?;
-                entry["started"][&unit] = json!({"device":self.selected, "exchanges":start});
+                let mut traffic = out.block();
+                self.start(Some(unit.clone()), &mut traffic)?;
+                out.nested(format!("started {unit} [{}]", self.selected), traffic);
             }
         }
         Ok(())

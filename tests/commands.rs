@@ -10,12 +10,14 @@ use std::{
 use std::fs;
 
 use anyhow::{Context, Result, ensure};
-use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::TIMEOUT;
 #[cfg(target_os = "linux")]
 use crate::terminal::Terminal;
+use crate::{
+    TIMEOUT,
+    transcript::{self, Step},
+};
 
 const HIDDEN: &str = "<redacted>";
 
@@ -101,7 +103,8 @@ impl Commands {
         port: Option<&str>,
         url: &str,
         interactive: bool,
-    ) -> Result<Value> {
+        out: &mut Step<'_>,
+    ) -> Result<Option<i32>> {
         ensure!(!self.pending(), "previous CLI command needs input");
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
         cmd.env_clear().current_dir(&self.root);
@@ -132,7 +135,8 @@ impl Commands {
                 arg
             });
         }
-        let mut event = json!({"event":"cli","args":shown});
+        out.title = "cli".into();
+        out.cli(&shown);
         let add = matches!(args, [device, add, ..] if device == "device" && add == "add");
         if let [device, subcommand, name, ..] = args
             && device == "device"
@@ -147,7 +151,7 @@ impl Commands {
             #[cfg(target_os = "linux")]
             {
                 self.terminal = Some(Terminal::spawn(cmd)?);
-                return Ok(event);
+                return Ok(None);
             }
             #[cfg(not(target_os = "linux"))]
             anyhow::bail!("interactive device management requires Linux");
@@ -187,16 +191,15 @@ impl Commands {
                 .collect())
         };
         self.record(
-            &mut event,
+            out,
             lines(output.stdout)?,
             lines(output.stderr)?,
             Some(output.status.code().context("command killed by signal")?),
-        )?;
-        Ok(event)
+        )
     }
 
     #[cfg(target_os = "linux")]
-    pub fn prompt(&mut self, event: &mut Value) -> Result<()> {
+    pub fn prompt(&mut self, out: &mut Step<'_>) -> Result<Option<i32>> {
         let screen = self
             .terminal
             .as_mut()
@@ -209,10 +212,10 @@ impl Commands {
         if screen.exit_code.is_some() {
             self.terminal = None;
         }
-        self.record(event, screen.stdout, screen.stderr, screen.exit_code)
+        self.record(out, screen.stdout, screen.stderr, screen.exit_code)
     }
 
-    pub fn input(&mut self, input: &str, url: &str) -> Result<Value> {
+    pub fn input(&mut self, input: &str, url: &str, out: &mut Step<'_>) -> Result<Option<i32>> {
         #[cfg(target_os = "linux")]
         {
             let terminal = self
@@ -223,14 +226,18 @@ impl Commands {
             if self.hidden {
                 self.private.push(line.to_owned());
             }
-            let mut event = json!({"event":"input","value": if self.hidden || input == "$WEBHOOK_URL" { HIDDEN } else { input }});
+            let shown = if self.hidden || input == "$WEBHOOK_URL" {
+                HIDDEN
+            } else {
+                input
+            };
+            out.title = format!("input  {}", transcript::quoted(shown));
             terminal.input(line)?;
-            self.prompt(&mut event)?;
-            Ok(event)
+            self.prompt(out)
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (input, url);
+            let _ = (input, url, out);
             anyhow::bail!("interactive device management requires Linux");
         }
     }
@@ -248,34 +255,28 @@ impl Commands {
 
     fn record(
         &mut self,
-        event: &mut Value,
+        out: &mut Step<'_>,
         stdout: Vec<String>,
         stderr: Vec<String>,
         exit: Option<i32>,
-    ) -> Result<()> {
-        for (key, lines) in [("stdout", stdout), ("stderr", stderr)] {
-            for line in &lines {
-                self.check_output(line)?;
-            }
-            if !lines.is_empty() {
-                event[key] = json!(
-                    lines
-                        .iter()
-                        .map(|line| self.normalize(line))
-                        .collect::<Vec<_>>()
-                );
+    ) -> Result<Option<i32>> {
+        for (stream, lines) in [("stderr", stderr), ("stdout", stdout)] {
+            for text in lines {
+                self.check_output(&text)?;
+                let value = transcript::line(&self.normalize(&text));
+                out.lines.push(format!("{stream} | {value}"));
             }
         }
         if let Some(code) = exit {
-            event["exit_code"] = json!(code);
+            out.title.push_str(&format!("  (exit {code})"));
             #[cfg(target_os = "linux")]
-            self.configuration(event, code)?;
+            self.configuration(out, code)?;
         }
-        Ok(())
+        Ok(exit)
     }
 
     #[cfg(target_os = "linux")]
-    fn configuration(&mut self, event: &mut Value, code: i32) -> Result<()> {
+    fn configuration(&mut self, out: &mut Step<'_>, code: i32) -> Result<()> {
         use std::os::unix::fs::MetadataExt;
         let path = self.config();
         if !path.try_exists()? {
@@ -301,7 +302,12 @@ impl Commands {
         let config: Config = toml_edit::de::from_str(str::from_utf8(&bytes)?)
             .ok()
             .context("invalid generated configuration")?;
-        let mut entries = json!({});
+        let empty = if config.devices.is_empty() {
+            "  (no devices)"
+        } else {
+            ""
+        };
+        out.lines.push(format!("config  mode=0600{empty}"));
         for (name, device) in &config.devices {
             ensure!(
                 !device.receiver.is_empty()
@@ -309,14 +315,12 @@ impl Commands {
                     && !device.port.is_empty(),
                 "incomplete registration"
             );
-            entries[name] = json!({
-                "port": self.normalize(&device.port),
-                "receiver": HIDDEN,
-                "webhook_url": HIDDEN,
-            });
+            let port = transcript::word(&self.normalize(&device.port));
+            out.lines.push(format!(
+                "  {name}  port={port}  receiver={HIDDEN}  webhook_url={HIDDEN}"
+            ));
         }
         self.registrations = config.devices;
-        event["config"] = json!({"mode":"0600","devices":entries});
         self.before = Some(bytes);
         Ok(())
     }
