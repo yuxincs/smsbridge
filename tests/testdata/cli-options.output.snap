@@ -60,5 +60,8 @@ input_file: tests/testdata/cli-options.input.json
 05. cli  smsbridge device add office --webhook <redacted>  (exit 1)
     stderr | Error: unexpected arguments, see --help or device --help
 
-06. cli  smsbridge --install extra  (exit 1)
+06. cli  smsbridge device add office --port=/dev/ttyUSB7 --receiver=<redacted> --webhook=<redacted>  (exit 1)
+    stderr | Error: unexpected arguments, see --help or device --help
+
+07. cli  smsbridge --install extra  (exit 1)
     stderr | Error: unexpected arguments, see --help or device --help

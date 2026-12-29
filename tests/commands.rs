@@ -28,6 +28,14 @@ pub struct Registration {
     pub webhook_url: String,
 }
 
+pub enum Launch {
+    Exited(i32),
+    #[cfg(target_os = "linux")]
+    Interactive {
+        discover: bool,
+    },
+}
+
 pub struct Commands {
     pub registrations: BTreeMap<String, Registration>,
     ports: BTreeMap<String, String>,
@@ -97,15 +105,12 @@ impl Commands {
         false
     }
 
-    pub fn start(
+    fn prepare(
         &mut self,
         args: &[String],
         port: Option<&str>,
-        url: &str,
-        interactive: bool,
         out: &mut Step<'_>,
-    ) -> Result<Option<i32>> {
-        ensure!(!self.pending(), "previous CLI command needs input");
+    ) -> Result<Command> {
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
         cmd.env_clear().current_dir(&self.root);
         if let Some(dir) = &self.image {
@@ -121,13 +126,9 @@ impl Commands {
                 self.private.push(arg.clone());
                 shown[index] = HIDDEN.to_owned();
             }
-            if let Some(receiver) = arg.strip_prefix("--receiver=") {
-                self.private.push(receiver.to_owned());
-                shown[index] = format!("--receiver={HIDDEN}");
-            }
-            if let Some(token) = arg.strip_prefix("--webhook=") {
-                self.private.push(token.to_owned());
-                shown[index] = format!("--webhook={HIDDEN}");
+            if let Some((flag @ ("--receiver" | "--webhook"), value)) = arg.split_once('=') {
+                self.private.push(value.to_owned());
+                shown[index] = format!("{flag}={HIDDEN}");
             }
             cmd.arg(if arg == "$PORT" {
                 port.context("connect a modem first")?
@@ -137,24 +138,42 @@ impl Commands {
         }
         out.title = "cli".into();
         out.cli(&shown);
-        let add = match args {
-            [command, action, name, ..]
-                if command == "device" && action == "add" && !name.starts_with('-') =>
-            {
-                Some(name)
-            }
+        Ok(cmd)
+    }
+
+    pub fn start(
+        &mut self,
+        args: &[String],
+        port: Option<&str>,
+        url: &str,
+        input_follows: bool,
+        out: &mut Step<'_>,
+    ) -> Result<Launch> {
+        ensure!(!self.pending(), "previous CLI command needs input");
+        let mut cmd = self.prepare(args, port, out)?;
+        let args = args.iter().map(String::as_str).collect::<Vec<_>>();
+        let add = match args.as_slice() {
+            ["device", "add", name, ..] if !name.starts_with('-') => Some(*name),
             _ => None,
         };
         if let Some(name) = add {
             // Some deployments use the public instance name as the receiver.
-            self.public_names.push(name.clone());
+            self.public_names.push(name.to_owned());
         }
-        if interactive {
+        let register = add.is_some_and(|name| !self.registrations.contains_key(name))
+            && !args.iter().any(|s| {
+                matches!(*s, "--help" | "-h" | "--webhook") || s.starts_with("--webhook=")
+            });
+        let has_port = args
+            .iter()
+            .any(|s| *s == "--port" || s.starts_with("--port="));
+        let discover = register && !has_port && self.usb().is_some();
+        if input_follows || discover {
             ensure!(add.is_some(), "only device add prompts for input");
             #[cfg(target_os = "linux")]
             {
                 self.terminal = Some(Terminal::spawn(cmd)?);
-                return Ok(None);
+                return Ok(Launch::Interactive { discover });
             }
             #[cfg(not(target_os = "linux"))]
             anyhow::bail!("interactive device management requires Linux");
@@ -169,12 +188,11 @@ impl Commands {
             drop(writer);
             cmd.stdin(reader);
         }
-        // Commands without a port cannot register a device offline. Audit
-        // those failures along with help, listings and unknown commands.
-        let audited = |cmd| storage_audit::spawn(cmd, None)?.wait(TIMEOUT);
-        #[cfg(target_os = "linux")]
-        let output = match args {
-            [flag] if flag == "--install" => {
+
+        // Only commands that can change the staged image bypass the write audit.
+        let output = match args.as_slice() {
+            #[cfg(target_os = "linux")]
+            ["--install"] => {
                 let output = crate::terminal::run(cmd)?;
                 if let Some(before) = &self.before {
                     ensure!(
@@ -184,39 +202,28 @@ impl Commands {
                 }
                 output
             }
-            [device, remove, name]
-                if device == "device"
-                    && remove == "remove"
-                    && self.registrations.contains_key(name) =>
-            {
+            #[cfg(target_os = "linux")]
+            ["device", "remove", name] if self.registrations.contains_key(*name) => {
                 crate::terminal::run(cmd)?
             }
-            _ if add.is_some_and(|name| !self.registrations.contains_key(name))
-                && args
-                    .iter()
-                    .any(|s| s == "--port" || s.starts_with("--port="))
-                && !args
-                    .iter()
-                    .any(|s| matches!(s.as_str(), "--help" | "-h" | "--webhook")) =>
-            {
-                crate::terminal::run(cmd)?
-            }
-            _ => audited(cmd)?,
+            #[cfg(target_os = "linux")]
+            _ if register && has_port => crate::terminal::run(cmd)?,
+            _ => storage_audit::spawn(cmd, None)?.wait(TIMEOUT)?,
         };
-        #[cfg(not(target_os = "linux"))]
-        let output = audited(cmd)?;
         let lines = |bytes| -> Result<Vec<String>> {
             Ok(String::from_utf8(bytes)?
                 .lines()
                 .map(str::to_owned)
                 .collect())
         };
+        let exit = output.status.code().context("command killed by signal")?;
         self.record(
             out,
             lines(output.stdout)?,
             lines(output.stderr)?,
-            Some(output.status.code().context("command killed by signal")?),
-        )
+            Some(exit),
+        )?;
+        Ok(Launch::Exited(exit))
     }
 
     #[cfg(target_os = "linux")]
@@ -233,7 +240,8 @@ impl Commands {
         if screen.exit_code.is_some() {
             self.terminal = None;
         }
-        self.record(out, screen.stdout, screen.stderr, screen.exit_code)
+        self.record(out, screen.stdout, screen.stderr, screen.exit_code)?;
+        Ok(screen.exit_code)
     }
 
     pub fn input(&mut self, input: &str, url: &str, out: &mut Step<'_>) -> Result<Option<i32>> {
@@ -280,7 +288,7 @@ impl Commands {
         stdout: Vec<String>,
         stderr: Vec<String>,
         exit: Option<i32>,
-    ) -> Result<Option<i32>> {
+    ) -> Result<()> {
         for (stream, lines) in [("stderr", stderr), ("stdout", stdout)] {
             for text in lines {
                 self.check_output(&text)?;
@@ -298,7 +306,7 @@ impl Commands {
                 "CLI wrote to the staged image"
             );
         }
-        Ok(exit)
+        Ok(())
     }
 
     #[cfg(target_os = "linux")]

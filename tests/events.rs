@@ -13,7 +13,7 @@ use tempfile::TempDir;
 
 use crate::{
     TIMEOUT,
-    commands::Commands,
+    commands::{Commands, Launch},
     device::{Modem, Sms},
     trace,
     transcript::{self, Step},
@@ -418,23 +418,19 @@ impl Runner<'_> {
             out.device("cli", &self.selected).cli(args);
             return Ok(());
         }
-        let discover = self.commands.usb().is_some()
-            && matches!(args, [device,add,name,..] if device=="device" && add=="add" && !name.starts_with('-') && !self.commands.registrations.contains_key(name))
-            && !args
-                .iter()
-                .any(|s| s == "--port" || s.starts_with("--port=") || s == "--help" || s == "-h");
         let port = self.devices.get(&self.selected).map(|c| c.port.as_str());
-        let exit =
-            self.commands
-                .start(args, port, &self.hook.url(), input_follows || discover, out)?;
-        #[cfg(target_os = "linux")]
-        let exit = if self.commands.pending() {
-            if discover {
-                self.probe(out)?;
+        let exit = match self
+            .commands
+            .start(args, port, &self.hook.url(), input_follows, out)?
+        {
+            Launch::Exited(code) => Some(code),
+            #[cfg(target_os = "linux")]
+            Launch::Interactive { discover } => {
+                if discover {
+                    self.probe(out)?;
+                }
+                self.commands.prompt(out)?
             }
-            self.commands.prompt(out)?
-        } else {
-            exit
         };
         self.complete_cli(exit, out)
     }

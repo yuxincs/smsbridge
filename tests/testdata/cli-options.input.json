@@ -5,6 +5,16 @@
     { "cli": ["device", "list", "--help"] },
     { "cli": ["device", "remove", "--help"] },
     { "cli": ["device", "add", "office", "--webhook", "private-token"] },
+    {
+      "cli": [
+        "device",
+        "add",
+        "office",
+        "--port=/dev/ttyUSB7",
+        "--receiver=+12025550101",
+        "--webhook=private-option"
+      ]
+    },
     { "cli": ["--install", "extra"] }
   ]
 }
