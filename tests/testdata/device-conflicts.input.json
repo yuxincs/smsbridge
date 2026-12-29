@@ -1,10 +1,10 @@
 {
   "platform": "linux",
   "events": [
-    { "cli": ["--install"] },
+    { "admin": ["--install"] },
     { "connect": "office" },
     {
-      "cli": [
+      "admin": [
         "device",
         "add",
         "office",
@@ -38,7 +38,7 @@
     },
     { "cli": ["device", "list"] },
     { "cli": ["device", "remove", "missing"] },
-    { "cli": ["device", "remove", "office"] },
+    { "admin": ["device", "remove", "office"] },
     { "disconnect": "office" }
   ]
 }

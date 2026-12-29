@@ -1,9 +1,7 @@
 {
   "heartbeat": true,
+  "modem": { "inbox": [] },
   "events": [
-    { "connect": "modem" },
-    "start",
-    { "scan": [] },
     "hold_webhook",
     {
       "notify": {
@@ -12,8 +10,7 @@
       }
     },
     "quiet",
-    { "respond": 200 },
-    { "webhook": 204 },
-    { "delete": [1] }
-  ]
+    { "respond": 200 }
+  ],
+  "webhook": { "responses": [204] }
 }

@@ -1,8 +1,6 @@
 //! Write one numbered step directly from observed CLI, serial and HTTP traffic.
 use std::collections::HashMap;
 
-use serde_json::Value;
-
 pub struct Step<'a> {
     pub title: String,
     pub lines: Vec<String>,
@@ -38,30 +36,14 @@ impl<'a> Step<'a> {
         }
     }
 
-    pub fn webhook(&mut self, path: &str, key: Option<&str>, payload: &Value) {
-        self.title.push_str(&format!("  POST {}", word(path)));
-        if let Some(key) = key {
-            self.lines.push(format!("Idempotency-Key: {}", line(key)));
-        }
-        self.lines
-            .extend(format!("{payload:#}").lines().map(str::to_owned));
-    }
-
-    pub fn cli(&mut self, args: &[String]) {
-        self.title.push_str("  smsbridge");
-        for arg in args {
-            self.title.push(' ');
-            self.title.push_str(&word(arg));
-        }
-    }
-
-    pub fn finish(self, number: usize) -> String {
-        let mut text = format!("{number:02}. {}", self.title);
-        for line in self.lines {
+    pub fn finish(&mut self, steps: &mut Vec<String>) {
+        let mut text = format!("{:02}. {}", steps.len() + 1, self.title);
+        self.title.clear();
+        for line in self.lines.drain(..) {
             text.push_str("\n    ");
             text.push_str(&line);
         }
-        text
+        steps.push(text);
     }
 
     // Buffer only the lines whose display order or indentation depends on
@@ -70,6 +52,7 @@ impl<'a> Step<'a> {
         Self::new(self.pdus)
     }
 
+    #[cfg(target_os = "linux")]
     pub fn nested(&mut self, heading: String, block: Self) {
         self.lines.push(heading);
         self.lines
@@ -79,15 +62,16 @@ impl<'a> Step<'a> {
 
 // Number by input order so swapped replies still produce a snapshot diff.
 // Look up the exact spelling, even when two lines encode the same bytes.
-pub fn pdu_labels(lines: Vec<&str>) -> HashMap<&str, String> {
+pub fn pdu_labels<'a>(events: &'a [crate::Event]) -> HashMap<&'a str, String> {
+    use crate::Event::*;
     let mut numbers = HashMap::new();
     let mut labels = HashMap::new();
-    for line in lines {
+    let mut add = |line: &'a str| {
         if line.len() < 48
             || !line.len().is_multiple_of(2)
             || !line.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            continue;
+            return;
         }
         let upper = line.to_ascii_uppercase();
         let suffix = if line == upper {
@@ -95,11 +79,19 @@ pub fn pdu_labels(lines: Vec<&str>) -> HashMap<&str, String> {
         } else if line == line.to_ascii_lowercase() {
             ", lowercase"
         } else {
-            continue;
+            return;
         };
         let next = numbers.len() + 1;
         let id = numbers.entry(upper).or_insert(next);
         labels.insert(line, format!("$PDU({id}{suffix})"));
+    };
+    for event in events {
+        match event {
+            Scan(messages) => messages.iter().for_each(|sms| add(&sms.pdu)),
+            Notify(sms) | Read(sms) => add(&sms.pdu),
+            At { reply, .. } | Send(reply) => reply.iter().for_each(|s| add(s)),
+            _ => {}
+        }
     }
     labels
 }

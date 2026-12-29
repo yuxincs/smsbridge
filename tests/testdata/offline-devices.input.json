@@ -1,11 +1,11 @@
 {
   "platform": "linux",
   "events": [
-    { "cli": ["--install"] },
+    { "admin": ["--install"] },
     { "cli": ["device", "list"] },
     { "cli": ["device", "add", "east", "--receiver", "+12025550101"] },
     {
-      "cli": [
+      "admin": [
         "device",
         "add",
         "west",
@@ -16,7 +16,7 @@
       ]
     },
     {
-      "cli": [
+      "admin": [
         "device",
         "add",
         "east",
@@ -27,9 +27,9 @@
       ]
     },
     { "cli": ["device", "list"] },
-    { "cli": ["--install"] },
+    { "admin": ["--install"] },
     { "cli": ["device", "list"] },
-    { "cli": ["device", "remove", "east"] },
+    { "admin": ["device", "remove", "east"] },
     { "cli": ["device", "list"] }
   ]
 }

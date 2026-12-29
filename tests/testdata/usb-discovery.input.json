@@ -1,11 +1,11 @@
 {
   "platform": "usb",
   "events": [
-    { "cli": ["--install"] },
+    { "admin": ["--install"] },
     { "cli": ["device", "list"] },
     { "connect": "alpha" },
     { "connect": "spare" },
-    { "cli": ["device", "add", "office", "--receiver", "+12025550101"] },
+    { "tty": ["device", "add", "office", "--receiver", "+12025550101"] },
     { "input": "0" },
     { "input": "1" },
     { "input": "$WEBHOOK_URL" },
@@ -19,10 +19,10 @@
       }
     },
     { "webhook": 204 },
-    { "delete": [1] },
-    { "cli": ["device", "add", "spare"] },
+    "drain",
+    { "tty": ["device", "add", "spare"] },
     { "input": "q" },
-    { "cli": ["device", "remove", "office"] },
+    { "admin": ["device", "remove", "office"] },
     { "cli": ["device", "list"] },
     { "disconnect": "spare" },
     { "disconnect": "alpha" }

@@ -6,21 +6,132 @@ mod events;
 mod fixture;
 #[cfg(target_os = "linux")]
 mod terminal;
-mod trace;
 mod transcript;
 #[cfg(target_os = "linux")]
 mod usb;
 mod webhook;
 
-use std::{collections::BTreeSet, fs, path::Path, process::ExitCode, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+    process::{Command, ExitCode, Stdio},
+    time::Duration,
+};
 
 use anyhow::{Context, Result, ensure};
 use libtest_mimic::{Arguments, Completion, Trial};
+use serde::Deserialize;
 
-use events::{Platform, Script};
+use commands::Registry;
+use device::{Modem, Sms};
+use events::Worker;
+use webhook::Webhook;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const TEST_DATA_DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/testdata");
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Platform {
+    #[default]
+    Any,
+    Linux,
+    NonLinux,
+    Usb,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Script {
+    platform: Platform,
+    modem: Option<device::Fixture>,
+    webhook: Option<webhook::Fixture>,
+    receivers: BTreeMap<String, String>,
+    heartbeat: bool,
+    manual_storage: bool,
+    multipart_timeout_secs: Option<u32>,
+    events: Vec<Event>,
+}
+
+impl Script {
+    // Both fixture setup and hand-scripted interactions use the same real I/O.
+    fn prepare(&mut self) -> Result<()> {
+        if let Some(modem) = self.modem.take() {
+            if let Some(receiver) = modem.receiver {
+                ensure!(
+                    self.receivers.insert("modem".into(), receiver).is_none(),
+                    "two receivers for modem"
+                );
+            }
+            let mut setup = vec![Event::Connect("modem".into()), Event::Start];
+            if let Some(inbox) = modem.inbox {
+                setup.push(Event::Scan(inbox));
+            }
+            setup.append(&mut self.events);
+            self.events = setup;
+        }
+        if let Some(hook) = self.webhook.take() {
+            self.events
+                .extend(hook.responses.into_iter().map(Event::Webhook));
+        }
+        ensure!(!self.events.is_empty(), "empty event script");
+        Ok(())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+enum Event {
+    Cli(Vec<String>),
+    Admin(Vec<String>),
+    Tty(Vec<String>),
+    Run(String),
+    Input(String),
+    Connect(String),
+    Disconnect(String),
+    Device(String),
+    Start,
+    Stop,
+    Restart,
+    Scan(Vec<Sms>),
+    Notify(Sms),
+    Read(Sms),
+    Drain,
+    At { command: String, reply: Vec<String> },
+    Expect(String),
+    Send(Vec<String>),
+    Webhook(webhook::Reply),
+    HoldWebhook,
+    Respond(webhook::Reply),
+    Quiet,
+}
+
+struct Runner<'a> {
+    script: &'a Script,
+    pending: &'a [Event],
+    steps: Vec<String>,
+    staged: Option<tempfile::TempDir>,
+    usb: Option<&'a Path>,
+    registry: Registry,
+    hook: Webhook,
+    selected: &'a str,
+    // Unplugging hardware does not stop its bridge process.
+    modems: BTreeMap<&'a str, Modem>,
+    workers: BTreeMap<&'a str, Worker>,
+    #[cfg(target_os = "linux")]
+    next_index: usize,
+}
+
+fn command(root: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
+    cmd.env_clear()
+        .current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
 
 fn scenario(name: &str) -> Result<Completion> {
     let input = Path::new(TEST_DATA_DIR).join(format!("{name}.input.json"));
@@ -41,7 +152,7 @@ fn scenario(name: &str) -> Result<Completion> {
         }
         #[cfg(not(target_os = "linux"))]
         Platform::Linux | Platform::Usb => return Ok(Completion::ignored_with("requires Linux")),
-        _ => events::run(&script, None)?,
+        _ => events::run(script, None)?,
     };
     insta::with_settings!({
         snapshot_path => TEST_DATA_DIR,

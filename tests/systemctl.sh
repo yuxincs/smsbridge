@@ -8,8 +8,12 @@ shift
 case "$1" in
     daemon-reload) ;;
     enable) touch "/run/$2.enabled" ;;
-    start) touch "/run/$2.active" ;;
-    stop) rm -f "/run/$2.active" ;;
+    start|stop)
+        unit=${2#smsbridge@}
+        unit=${unit%.service}
+        test "$2" = "smsbridge@$unit.service"
+        if test "$1" = start; then touch "/run/$2.active"; else rm -f "/run/$2.active"; fi
+        printf '%s %s\n' "$1" "$unit" >> /run/jobs ;;
     disable) rm -f "/run/$2.enabled" ;;
     show)
         if test -e "/run/$3.active"; then echo ActiveState=active; else echo ActiveState=inactive; fi

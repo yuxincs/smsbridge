@@ -1,10 +1,5 @@
 {
   "heartbeat": true,
-  "receivers": { "modem": "office" },
-  "events": [
-    { "connect": "modem" },
-    "start",
-    { "scan": [] },
-    { "webhook": 200 }
-  ]
+  "modem": { "receiver": "office", "inbox": [] },
+  "webhook": { "responses": [200] }
 }

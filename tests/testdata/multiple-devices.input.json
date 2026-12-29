@@ -22,10 +22,9 @@
       }
     },
     { "webhook": 204 },
-    { "delete": [1] },
+    "drain",
     { "device": "home" },
     "quiet",
-    { "respond": 200 },
-    { "delete": [1] }
+    { "respond": 200 }
   ]
 }

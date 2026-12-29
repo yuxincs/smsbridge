@@ -1,7 +1,6 @@
 {
+  "modem": {},
   "events": [
-    { "connect": "modem" },
-    "start",
     { "expect": "AT+CMGL=4" },
     {
       "send": [

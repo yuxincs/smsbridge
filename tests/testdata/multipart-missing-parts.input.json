@@ -1,18 +1,13 @@
 {
   "multipart_timeout_secs": 1,
-  "receivers": { "modem": "+12025550101" },
-  "events": [
-    { "connect": "modem" },
-    "start",
-    {
-      "scan": [
-        {
-          "slot": 1,
-          "pdu": "07915155100000F1440B915155102030F40000622152214365000C0500032A0302EE6F399B0C"
-        }
-      ]
-    },
-    { "webhook": 200 },
-    { "delete": [1] }
-  ]
+  "modem": {
+    "receiver": "+12025550101",
+    "inbox": [
+      {
+        "slot": 1,
+        "pdu": "07915155100000F1440B915155102030F40000622152214365000C0500032A0302EE6F399B0C"
+      }
+    ]
+  },
+  "webhook": { "responses": [200] }
 }

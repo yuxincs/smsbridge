@@ -1,14 +1,14 @@
 {
   "platform": "linux",
   "events": [
-    { "cli": ["--install"] },
+    { "admin": ["--install"] },
     { "cli": ["device", "list"] },
     { "connect": "sim1" },
-    { "cli": ["device", "add", "office", "--port", "$PORT"] },
+    { "tty": ["device", "add", "office", "--port", "$PORT"] },
     { "input": "+12025550101" },
     { "input": "$WEBHOOK_URL" },
     { "cli": ["device", "list"] },
-    { "cli": ["run", "office"] },
+    { "run": "office" },
     { "scan": [] },
     { "webhook": 204 },
     {
@@ -18,9 +18,9 @@
       }
     },
     { "webhook": 200 },
-    { "delete": [1] },
+    "drain",
     "stop",
-    { "cli": ["device", "remove", "office"] },
+    { "admin": ["device", "remove", "office"] },
     { "cli": ["device", "list"] },
     { "disconnect": "sim1" }
   ]

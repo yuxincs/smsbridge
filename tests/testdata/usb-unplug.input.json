@@ -1,10 +1,10 @@
 {
   "platform": "usb",
   "events": [
-    { "cli": ["--install"] },
-    { "cli": ["device", "add", "office"] },
+    { "admin": ["--install"] },
+    { "tty": ["device", "add", "office"] },
     { "connect": "office" },
-    { "cli": ["device", "add", "office"] },
+    { "tty": ["device", "add", "office"] },
     { "input": "1" },
     { "disconnect": "office" },
     { "input": "+12025550101" },

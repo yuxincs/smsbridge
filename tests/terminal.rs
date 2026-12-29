@@ -44,8 +44,8 @@ pub struct Terminal {
 }
 
 pub struct Screen {
-    pub stdout: Vec<String>,
-    pub stderr: Vec<String>,
+    pub stdout: String,
+    pub stderr: String,
     pub exit_code: Option<i32>,
 }
 
@@ -81,7 +81,11 @@ impl Terminal {
         Ok(terminal)
     }
 
-    pub fn read(&mut self) -> Result<Screen> {
+    // The caller can service other descriptors while the CLI is waiting for I/O.
+    pub fn read(
+        &mut self,
+        mut on_wait: impl FnMut(Vec<PollFd<'_>>, Instant) -> Result<()>,
+    ) -> Result<Screen> {
         let deadline = Instant::now() + TIMEOUT;
         let pipe = self.child.stdout.as_ref().unwrap();
         let mut stdout = Vec::new();
@@ -107,12 +111,12 @@ impl Terminal {
                         .context("command killed by signal")?,
                 );
             }
-            wait(&mut fds, deadline)?;
+            on_wait(fds, deadline)?;
         };
         Ok(Screen {
-            stdout: lines(&stdout)?,
+            stdout: String::from_utf8(stdout)?,
             // rpassword ends the previous prompt line after reading a reply.
-            stderr: lines(stderr.strip_prefix(b"\n").unwrap_or(&stderr))?,
+            stderr: str::from_utf8(stderr.strip_prefix(b"\n").unwrap_or(&stderr))?.into(),
             exit_code,
         })
     }
@@ -145,7 +149,7 @@ impl Drop for Terminal {
     }
 }
 
-fn wait(fds: &mut [PollFd<'_>], deadline: Instant) -> Result<()> {
+pub fn wait(fds: &mut [PollFd<'_>], deadline: Instant) -> Result<()> {
     loop {
         let left = deadline
             .checked_duration_since(Instant::now())
@@ -172,8 +176,4 @@ fn drain(fd: &impl AsFd, bytes: &mut Vec<u8>, deadline: Instant) -> Result<bool>
             Err(error) => return Err(error.into()),
         }
     }
-}
-
-fn lines(bytes: &[u8]) -> Result<Vec<String>> {
-    Ok(str::from_utf8(bytes)?.lines().map(str::to_owned).collect())
 }

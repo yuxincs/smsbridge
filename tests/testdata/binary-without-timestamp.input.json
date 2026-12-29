@@ -1,13 +1,8 @@
 {
-  "events": [
-    { "connect": "modem" },
-    "start",
-    {
-      "scan": [
-        { "slot": 1, "pdu": "00040B915155102030F40004000000000000000300ff0a" }
-      ]
-    },
-    { "webhook": 200 },
-    { "delete": [1] }
-  ]
+  "modem": {
+    "inbox": [
+      { "slot": 1, "pdu": "00040B915155102030F40004000000000000000300ff0a" }
+    ]
+  },
+  "webhook": { "responses": [200] }
 }

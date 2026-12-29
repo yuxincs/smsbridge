@@ -9,7 +9,7 @@ use std::{
 
 use anyhow::{Context, Result, ensure};
 
-use crate::events;
+use crate::{Runner, events, transcript::Step};
 
 fn alias(name: &str) -> String {
     format!("dev/serial/by-id/usb-smsbridge-{name}-if00-port0")
@@ -63,6 +63,38 @@ pub fn detach(root: &Path, name: &str, index: usize) -> Result<()> {
     fs::remove_dir_all(root.join("sys/class/tty").join(&tty))?;
     fs::remove_dir_all(root.join("sys/devices").join(&tty))?;
     Ok(())
+}
+
+impl Runner<'_> {
+    // Replay only the changes requested by systemctl, in invocation order.
+    pub fn services(&mut self, root: &Path, code: i32, out: &mut Step<'_>) -> Result<()> {
+        let jobs = root.join("run/jobs");
+        if !jobs.try_exists()? {
+            return Ok(());
+        }
+        ensure!(code == 0, "failed command changed service state");
+        for job in fs::read_to_string(&jobs)?.lines() {
+            match job.split_once(' ') {
+                Some(("start", unit)) => {
+                    let mut traffic = out.block();
+                    self.start(Some(unit), &mut traffic)?;
+                    out.nested(format!("started {unit} [{}]", self.selected), traffic);
+                }
+                Some(("stop", unit)) => {
+                    let (&name, _) = self
+                        .workers
+                        .iter()
+                        .find(|(_, w)| w.service.as_deref() == Some(unit))
+                        .context("service not running")?;
+                    let code = self.stop(name)?;
+                    out.lines.push(format!("stopped {unit}  (exit {code})"));
+                }
+                _ => anyhow::bail!("invalid systemctl job"),
+            }
+        }
+        fs::remove_file(jobs)?;
+        Ok(())
+    }
 }
 
 // Re-exec just one scenario in private user and mount namespaces. The parent
@@ -131,7 +163,7 @@ pub fn isolated() -> Result<()> {
         );
     }
     let script = serde_json::from_slice(&fs::read(input)?)?;
-    let transcript = events::run(&script, Some(root))?;
+    let transcript = events::run(script, Some(&root))?;
     io::stdout().write_all(transcript.as_bytes())?;
     Ok(())
 }
