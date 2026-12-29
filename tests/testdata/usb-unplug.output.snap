@@ -3,58 +3,51 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/usb-unplug.input.json
 ---
-[
-  {
-    "cli": ["--install"],
-    "config": {"devices": {}, "mode": "0600"},
-    "exit_code": 0,
-    "stdout": [
-      "Installed smsbridge.service and smsbridge@.service.",
-      "Configuration is in /etc/smsbridge.toml.",
-      "Run sudo smsbridge device add NAME for each modem.",
-      "Restart running services to apply upgrades."
-    ]
-  },
-  {
-    "cli": ["device", "add", "office"],
-    "exit_code": 1,
-    "probes": [],
-    "stderr": [
-      "Checking USB modems…",
-      "Error: no eligible USB modems with a unique /dev/serial/by-id/ path, check the SIM or supply --port"
-    ]
-  },
-  {"connect": "office", "port": "/dev/serial/by-id/usb-smsbridge-office-if00-port0"},
-  {
-    "cli": ["device", "add", "office"],
-    "probes": [
-      {
-        "device": "office",
-        "exchanges": [
-          {"command": "AT", "reply": ["OK"]},
-          {"command": "AT+CPIN?", "reply": ["+CPIN: READY", "OK"]},
-          {"command": "AT+CMGF=?", "reply": ["+CMGF: (0,1)", "OK"]},
-          {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]},
-          {"command": "AT+CNMI=?", "reply": ["+CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)", "OK"]}
-        ]
-      }
-    ],
-    "stderr": [
-      "Checking USB modems…",
-      "  1. /dev/serial/by-id/usb-smsbridge-office-if00-port0",
-      "Choose a modem [1-1] or press Enter to cancel > "
-    ]
-  },
-  {"input": "1", "stderr": ["Receiver (hidden) > "]},
-  {"disconnect": "office"},
-  {"input": "<redacted>", "stderr": ["Webhook URL (hidden) > "]},
-  {
-    "exit_code": 1,
-    "input": "<redacted>",
-    "stderr": [
-      "Warning! HTTP webhook sends SMS data without TLS. Use HTTPS or a trusted encrypted tunnel.",
-      "Error: selected modem changed or disconnected, run device add again"
-    ]
-  },
-  {"cli": ["device", "list"], "exit_code": 0, "stdout": ["No devices registered."]}
-]
+01. cli  smsbridge --install  (exit 0)
+    stdout | Installed smsbridge.service and smsbridge@.service.
+    stdout | Configuration is in /etc/smsbridge.toml.
+    stdout | Run sudo smsbridge device add NAME for each modem.
+    stdout | Restart running services to apply upgrades.
+    config  mode=0600  (no devices)
+
+02. cli  smsbridge device add office  (exit 1)
+    probes  (none)
+    stderr | Checking USB modems…
+    stderr | Error: no eligible USB modems with a unique /dev/serial/by-id/ path, check the SIM or supply --port
+
+03. connect [office]  /dev/serial/by-id/usb-smsbridge-office-if00-port0
+
+04. cli  smsbridge device add office
+    probe [office]
+      > AT
+      < OK
+      > AT+CPIN?
+      < +CPIN: READY
+      < OK
+      > AT+CMGF=?
+      < +CMGF: (0,1)
+      < OK
+      > AT+CPMS=?
+      < +CPMS: ("SM"),("SM"),("SM")
+      < OK
+      > AT+CNMI=?
+      < +CNMI: (0-2),(0,1,2,3),(0,2),(0-2),(0,1)
+      < OK
+    stderr | Checking USB modems…
+    stderr |   1. /dev/serial/by-id/usb-smsbridge-office-if00-port0
+    stderr | "Choose a modem [1-1] or press Enter to cancel > "
+
+05. input  "1"
+    stderr | "Receiver (hidden) > "
+
+06. disconnect [office]
+
+07. input  "<redacted>"
+    stderr | "Webhook URL (hidden) > "
+
+08. input  "<redacted>"  (exit 1)
+    stderr | Warning! HTTP webhook sends SMS data without TLS. Use HTTPS or a trusted encrypted tunnel.
+    stderr | Error: selected modem changed or disconnected, run device add again
+
+09. cli  smsbridge device list  (exit 0)
+    stdout | No devices registered.

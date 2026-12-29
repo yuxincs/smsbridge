@@ -6,6 +6,7 @@ mod events;
 #[cfg(target_os = "linux")]
 mod terminal;
 mod trace;
+mod transcript;
 #[cfg(target_os = "linux")]
 mod usb;
 mod webhook;
@@ -14,8 +15,6 @@ use std::{collections::BTreeSet, fs, path::Path, process::ExitCode, time::Durati
 
 use anyhow::{Context, Result, ensure};
 use libtest_mimic::{Arguments, Completion, Trial};
-
-use serde_json::{Value, json};
 
 use events::{Platform, Script};
 
@@ -28,9 +27,9 @@ fn scenario(name: &str) -> Result<Completion> {
     let script: Script =
         serde_json::from_slice(&bytes).with_context(|| input.display().to_string())?;
     let transcript = match script.platform {
-        Platform::Any => events::run(script, None)?,
+        Platform::Any => events::run(&script, None)?,
         #[cfg(target_os = "linux")]
-        Platform::Linux => events::run(script, None)?,
+        Platform::Linux => events::run(&script, None)?,
         #[cfg(target_os = "linux")]
         Platform::Usb => {
             let Some(events) = usb::run(&input)? else {
@@ -43,7 +42,7 @@ fn scenario(name: &str) -> Result<Completion> {
         #[cfg(not(target_os = "linux"))]
         Platform::Linux | Platform::Usb => return Ok(Completion::ignored_with("requires Linux")),
     };
-    let transcript = format_json(&Value::Array(transcript), 0);
+    let transcript = transcript::render(transcript, script.modem_lines());
     insta::with_settings!({
         snapshot_path => TEST_DATA_DIR,
         prepend_module_to_snapshot => false,
@@ -52,37 +51,6 @@ fn scenario(name: &str) -> Result<Completion> {
         insta::assert_snapshot!(format!("{name}.output"), transcript);
     });
     Ok(Completion::Completed)
-}
-
-// Keep each short command/reply pair together. Long replies and payloads
-// expand so that changing one field produces a small, readable snapshot diff.
-fn format_json(value: &Value, depth: usize) -> String {
-    let (open, parts, close) = match value {
-        Value::Array(items) => (
-            "[",
-            items
-                .iter()
-                .map(|v| format_json(v, depth + 1))
-                .collect::<Vec<_>>(),
-            "]",
-        ),
-        Value::Object(fields) => (
-            "{",
-            fields
-                .iter()
-                .map(|(k, v)| format!("{}: {}", json!(k), format_json(v, depth + 1)))
-                .collect(),
-            "}",
-        ),
-        _ => return value.to_string(),
-    };
-    let line = format!("{open}{}{close}", parts.join(", "));
-    if depth > 0 && !line.contains('\n') && depth * 2 + line.chars().count() <= 100 {
-        return line;
-    }
-    let indent = "  ".repeat(depth);
-    let body = parts.join(&format!(",\n{indent}  "));
-    format!("{open}\n{indent}  {body}\n{indent}{close}")
 }
 
 fn main() -> Result<ExitCode> {

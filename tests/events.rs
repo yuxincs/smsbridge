@@ -68,6 +68,23 @@ enum Event {
     Quiet,
 }
 
+impl Script {
+    pub fn modem_lines(&self) -> Vec<&str> {
+        let mut lines = Vec::new();
+        for event in &self.events {
+            match event {
+                Event::Scan(messages) => lines.extend(messages.iter().map(|sms| sms.pdu.as_str())),
+                Event::Read(sms) | Event::Notify(sms) => lines.push(sms.pdu.as_str()),
+                Event::At { reply, .. } | Event::Send(reply) => {
+                    lines.extend(reply.iter().map(String::as_str));
+                }
+                _ => {}
+            }
+        }
+        lines
+    }
+}
+
 struct Connection {
     modem: Modem,
     port: String,
@@ -93,11 +110,11 @@ struct Runner<'a> {
     next_index: usize,
 }
 
-pub fn run(script: Script, usb: Option<PathBuf>) -> Result<Vec<Value>> {
+pub fn run(script: &Script, usb: Option<PathBuf>) -> Result<Vec<Value>> {
     ensure!(!script.events.is_empty(), "empty event script");
     let hook = Webhook::new()?;
     let mut runner = Runner {
-        script: &script,
+        script,
         commands: Commands::new(usb, &hook.url())?,
         hook,
         selected: String::new(),
@@ -149,7 +166,7 @@ impl Runner<'_> {
                     "unknown modem"
                 );
                 self.selected.clone_from(name);
-                return Ok(json!({"device":name}));
+                return Ok(json!({"event":"device","device":name}));
             }
             Event::Cli(args) => return self.cli(args, input_follows),
             Event::Input(text) => {
@@ -162,31 +179,35 @@ impl Runner<'_> {
         let name = self.selected.clone();
         ensure!(!name.is_empty(), "connect a modem first");
         if matches!(event, Event::Start) {
-            return Ok(json!({"device":name,"start":self.start(None)?}));
+            return Ok(json!({"event":"start","device":name,"exchanges":self.start(None)?}));
         }
         let worker = self
             .workers
             .get(&name)
             .context("start the selected modem first")?;
         let mut result = match event {
-            Event::Stop => json!({"stop":self.stop(&name)?}),
+            Event::Stop => {
+                let mut stopped = self.stop(&name)?;
+                stopped["event"] = json!("stop");
+                stopped
+            }
             Event::Restart => {
                 let service = worker.service.clone();
                 self.stop(&name)?;
-                json!({"restart":self.start(service)?})
+                json!({"event":"restart","exchanges":self.start(service)?})
             }
             Event::Webhook(status) => {
                 let request = self.hook.receive(&name, worker.receiver.as_deref())?;
                 self.hook.respond(&name, *status)?;
-                json!({"webhook":status,"request":request})
+                json!({"event":"webhook","status":status,"request":request})
             }
             Event::HoldWebhook => {
                 let request = self.hook.receive(&name, worker.receiver.as_deref())?;
-                json!({"hold_webhook":request})
+                json!({"event":"hold_webhook","request":request})
             }
             Event::Respond(status) => {
                 self.hook.respond(&name, *status)?;
-                json!({"respond":status})
+                json!({"event":"respond","status":status})
             }
             Event::Quiet => {
                 self.devices
@@ -195,7 +216,7 @@ impl Runner<'_> {
                     .modem
                     .quiet()?;
                 self.hook.quiet()?;
-                json!({"quiet":true})
+                json!({"event":"quiet"})
             }
             _ => {
                 let modem = &mut self
@@ -221,20 +242,23 @@ impl Runner<'_> {
                         "delete"
                     }
                     Event::At { command, reply } => {
-                        modem.at(command, reply)?;
-                        "at"
+                        let actual = modem.expect_command(command)?;
+                        modem.send(reply)?;
+                        return Ok(
+                            json!({"event":"at","device":name,"command":actual,"reply":reply}),
+                        );
                     }
                     Event::Expect(command) => {
                         let actual = modem.expect_command(command)?;
-                        return Ok(json!({"device":name,"expect":actual}));
+                        return Ok(json!({"event":"expect","device":name,"command":actual}));
                     }
                     Event::Send(lines) => {
                         modem.send(lines)?;
-                        return Ok(json!({"device":name,"send":lines}));
+                        return Ok(json!({"event":"send","device":name,"lines":lines}));
                     }
                     _ => unreachable!(),
                 };
-                json!({(kind):modem.take_exchanges()})
+                json!({"event":kind,"exchanges":modem.take_exchanges()})
             }
         };
         result["device"] = json!(name);
@@ -280,7 +304,7 @@ impl Runner<'_> {
             },
         );
         self.selected = name.to_owned();
-        Ok(json!({"connect":name,"port":display}))
+        Ok(json!({"event":"connect","device":name,"port":display}))
     }
 
     fn disconnect(&mut self, name: &str) -> Result<Value> {
@@ -294,7 +318,7 @@ impl Runner<'_> {
         if let Some(root) = self.commands.usb() {
             crate::usb::detach(root, name, connection.index)?;
         }
-        Ok(json!({"disconnect":name}))
+        Ok(json!({"event":"disconnect","device":name}))
     }
 
     fn start(&mut self, service: Option<String>) -> Result<Vec<Value>> {
@@ -406,7 +430,7 @@ impl Runner<'_> {
                 "registered services require Linux"
             );
             let start = self.start(Some(name.clone()))?;
-            return Ok(json!({"cli":args,"device":self.selected,"start":start}));
+            return Ok(json!({"event":"cli","args":args,"device":self.selected,"exchanges":start}));
         }
         let discover = self.commands.usb().is_some()
             && matches!(args, [device,add,name,..] if device=="device" && add=="add" && !name.starts_with('-') && !self.commands.registrations.contains_key(name))

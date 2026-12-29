@@ -3,122 +3,104 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/multiple-devices.input.json
 ---
-[
-  {"connect": "office", "port": "$PORT(office)"},
-  {
-    "device": "office",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {"device": "office", "scan": [{"command": "AT+CMGL=4", "reply": ["OK"]}]},
-  {"connect": "home", "port": "$PORT(home)"},
-  {
-    "device": "home",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {"device": "home", "scan": [{"command": "AT+CMGL=4", "reply": ["OK"]}]},
-  {
-    "device": "home",
-    "notify": [
-      {"send": ["+CMTI: \"SM\",1"]},
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "home",
-    "hold_webhook": {
-      "destination": "webhook",
-      "idempotency_key": "e96ea0c60a240c31db54a0553dac93e523bc04427fc13d8a15af94d7156e091b",
-      "path": "/sms",
-      "payload": {
-        "content": "Code 123456",
-        "date": "2026-12-25T12:34:56+00:00",
-        "partial": false,
-        "receiver": "+12025550102",
-        "sender": "+15550102034"
-      }
+01. connect [office]  $PORT(office)
+
+02. start [office]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. scan [office]
+    > AT+CMGL=4
+    < OK
+
+04. connect [home]  $PORT(home)
+
+05. start [home]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+06. scan [home]
+    > AT+CMGL=4
+    < OK
+
+07. notify [home]
+    < +CMTI: "SM",1
+    > AT+CMGR=1
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+
+08. hold_webhook [home]  POST /sms
+    Idempotency-Key: e96ea0c60a240c31db54a0553dac93e523bc04427fc13d8a15af94d7156e091b
+    {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": "+12025550102",
+      "sender": "+15550102034"
     }
-  },
-  {"device": "office"},
-  {
-    "device": "office",
-    "notify": [
-      {"send": ["+CMTI: \"SM\",1"]},
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "office",
-    "request": {
-      "destination": "webhook",
-      "idempotency_key": "9fa276795c4153013ec27ada096cf6ff8e6d2cfa902809d815ccd0f86af2b635",
-      "path": "/sms",
-      "payload": {
-        "content": "Code 123456",
-        "date": "2026-12-25T12:34:56+00:00",
-        "partial": false,
-        "receiver": "+12025550101",
-        "sender": "+15550102034"
-      }
-    },
-    "webhook": 204
-  },
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=1", "reply": ["OK"]}
-    ],
-    "device": "office"
-  },
-  {"device": "home"},
-  {"device": "home", "quiet": true},
-  {"device": "home", "respond": 200},
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=1", "reply": ["OK"]}
-    ],
-    "device": "home"
-  }
-]
+
+09. device [office]
+
+10. notify [office]
+    < +CMTI: "SM",1
+    > AT+CMGR=1
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+
+11. webhook [office]  POST /sms  -> HTTP 204
+    Idempotency-Key: 9fa276795c4153013ec27ada096cf6ff8e6d2cfa902809d815ccd0f86af2b635
+    {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": "+12025550101",
+      "sender": "+15550102034"
+    }
+
+12. delete [office]
+    > AT+CMGR=1
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+    > AT+CMGD=1
+    < OK
+
+13. device [home]
+
+14. quiet [home]
+
+15. respond [home]  -> HTTP 200
+
+16. delete [home]
+    > AT+CMGR=1
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+    > AT+CMGD=1
+    < OK

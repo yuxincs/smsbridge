@@ -3,94 +3,74 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/multipart-duplicate-segment.input.json
 ---
-[
-  {"connect": "modem", "port": "$PORT(modem)"},
-  {
-    "device": "modem",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {
-    "device": "modem",
-    "scan": [
-      {
-        "command": "AT+CMGL=4",
-        "reply": [
-          "+CMGL: 1,1,,34",
-          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
-          "+CMGL: 2,1,,34",
-          "07915155100000F1440B915155102030F40008622152214375000F060804100002020031003200330034",
-          "OK"
-        ]
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. scan [modem]
+    > AT+CMGL=4
+    < +CMGL: 1,1,,34
+    < $PDU(1)
+    < +CMGL: 2,1,,34
+    < $PDU(2)
+    < OK
+    > AT+CMGR=1
+    < +CMGR: 1,,34
+    < $PDU(1)
+    < OK
+    > AT+CMGR=2
+    < +CMGR: 1,,34
+    < $PDU(2)
+    < OK
+
+04. hold_webhook [modem]  POST /sms
+    Idempotency-Key: b09cb8948630335915e9529ac48134c207796b24ec644e91c81c934d37301171
+    {
+      "content": "<MISSING PART #1>1234",
+      "date": "2026-12-25T12:34:56+00:00",
+      "multipart": {
+        "complete": false,
+        "missing_parts": [
+          1
+        ],
+        "parts_count": 2,
+        "received_parts": [
+          2
+        ],
+        "reference": "4096-2"
       },
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,34",
-          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
-          "OK"
-        ]
-      },
-      {
-        "command": "AT+CMGR=2",
-        "reply": [
-          "+CMGR: 1,,34",
-          "07915155100000F1440B915155102030F40008622152214375000F060804100002020031003200330034",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "modem",
-    "hold_webhook": {
-      "destination": "webhook",
-      "idempotency_key": "b09cb8948630335915e9529ac48134c207796b24ec644e91c81c934d37301171",
-      "path": "/sms",
-      "payload": {
-        "content": "<MISSING PART #1>1234",
-        "date": "2026-12-25T12:34:56+00:00",
-        "multipart": {
-          "complete": false,
-          "missing_parts": [1],
-          "parts_count": 2,
-          "received_parts": [2],
-          "reference": "4096-2"
-        },
-        "receiver": null,
-        "sender": "+15550102034"
-      }
+      "receiver": null,
+      "sender": "+15550102034"
     }
-  },
-  {"device": "modem", "quiet": true},
-  {"device": "modem", "respond": 200},
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,34",
-          "07915155100000F1440B915155102030F40008622152214365000F060804100002020031003200330034",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=1", "reply": ["OK"]},
-      {
-        "command": "AT+CMGR=2",
-        "reply": [
-          "+CMGR: 1,,34",
-          "07915155100000F1440B915155102030F40008622152214375000F060804100002020031003200330034",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=2", "reply": ["OK"]}
-    ],
-    "device": "modem"
-  }
-]
+
+05. quiet [modem]
+
+06. respond [modem]  -> HTTP 200
+
+07. delete [modem]
+    > AT+CMGR=1
+    < +CMGR: 1,,34
+    < $PDU(1)
+    < OK
+    > AT+CMGD=1
+    < OK
+    > AT+CMGR=2
+    < +CMGR: 1,,34
+    < $PDU(2)
+    < OK
+    > AT+CMGD=2
+    < OK

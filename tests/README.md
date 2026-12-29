@@ -49,7 +49,7 @@ Create `tests/testdata/<name>.input.json`. Use synthetic phone numbers, messages
 }
 ```
 
-The runner finds new inputs automatically. [Insta](https://insta.rs/) compares the transcript with `<name>.output.snap` in the same directory. The snapshot has a short metadata header linking to the input, followed by a JSON array. The runner only submits a completed script to Insta. Unexpected commands, missing replies, unfinished prompts, unanswered HTTP requests and storage audit failures always fail the test.
+The runner finds new inputs automatically. [Insta](https://insta.rs/) compares the transcript with `<name>.output.snap` in the same directory. The snapshot has a short metadata header linking to the input, followed by a numbered text transcript. The runner only submits a completed script to Insta. Unexpected commands, missing replies, unfinished prompts, unanswered HTTP requests and storage audit failures always fail the test.
 
 Run one scenario by its exact name.
 
@@ -82,7 +82,7 @@ A modem name identifies the hardware in the script. It can differ from the regis
 | `"hold_webhook"` and `{"respond": 204}`                | Capture a request, then answer it later on the same modem. One request can be held per modem.                                                       |
 | `"quiet"`                                              | Wait 350 ms for unexpected commands on the selected modem and check for extra HTTP requests. The runner also checks for extra activity at shutdown. |
 
-Use complete hex PDUs including the SMSC length byte. Each exchange records the actual command and mock response. Each webhook attempt records the destination, path, JSON payload and idempotency key when present. The temporary server address is omitted.
+Use complete hex PDUs including the SMSC length byte. Each exchange records the actual command and mock response.
 
 The following optional fields sit alongside `events`.
 
@@ -95,6 +95,27 @@ For `device add`, use consecutive `input` events for interactive prompts. A non-
 ## Format test data
 
 Run `make fmt` from the project root to format Rust with rustfmt and supported files across the repository, including JSON input scripts and Markdown, with [Prettier](https://prettier.io/). Use `make fmt-check` to check formatting without changing files. Both commands expect `prettier` on your `PATH`. Insta manages the `.output.snap` files separately.
+
+## Reading a snapshot
+
+Step numbers match the input events, starting at 01. Brackets identify the modem. `>` marks a command from the bridge and `<` marks a reply or notification from the modem. A single step can include several exchanges.
+
+```text
+05. notify [modem]
+    < +CMTI: "SM",7
+    > AT+CMGR=7
+    < +CMGR: 1,,29
+    < $PDU(1, lowercase)
+    < OK
+
+06. respond [modem]  -> HTTP 503
+```
+
+In the [retry transcript](testdata/webhook-retry.output.snap), compare the POST in step 04 with the retry in step 09. Each request shows the path, the `Idempotency-Key` header when present and the full JSON body. The temporary server address is omitted. The HTTP status appears on the step that sends the response.
+
+CLI steps show the arguments, output streams and exit code when the command finishes. Input steps keep prompts and answers separate. Quoted lines preserve empty strings and trailing spaces. Hidden inputs and credentials stay redacted.
+
+In mock replies, `$PDU(1)` stands for the first distinct long hex message in the [input script](testdata/webhook-retry.input.json). The same bytes reuse the same number across reads, notifications and deletions. `$PDU(1, lowercase)` indicates the same message sent in lowercase hex. Short fragments and non-hex lines stay visible. These substitutions never apply to webhook data or CLI output.
 
 ## Review and update snapshots
 

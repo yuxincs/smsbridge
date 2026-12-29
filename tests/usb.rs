@@ -131,7 +131,7 @@ pub fn isolated() -> Result<()> {
         );
     }
     let script = serde_json::from_slice(&fs::read(input)?)?;
-    let transcript = events::run(script, Some(root))?;
+    let transcript = events::run(&script, Some(root))?;
     serde_json::to_writer(io::stdout(), &transcript)?;
     Ok(())
 }

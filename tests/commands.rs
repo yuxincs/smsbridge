@@ -143,7 +143,7 @@ impl Commands {
                 arg
             });
         }
-        let mut event = json!({"cli": shown});
+        let mut event = json!({"event":"cli","args":shown});
         let add = matches!(args, [device, add, ..] if device == "device" && add == "add");
         if let [device, subcommand, name, ..] = args
             && device == "device"
@@ -234,7 +234,7 @@ impl Commands {
             if self.hidden {
                 self.private.push(line.to_owned());
             }
-            let mut event = json!({"input": if self.hidden || input == "$WEBHOOK_URL" { HIDDEN } else { input }});
+            let mut event = json!({"event":"input","value": if self.hidden || input == "$WEBHOOK_URL" { HIDDEN } else { input }});
             terminal.input(line)?;
             self.prompt(&mut event)?;
             Ok(event)

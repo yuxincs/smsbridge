@@ -3,97 +3,73 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/alternate-store-recovery.input.json
 ---
-[
-  {"connect": "modem", "port": "$PORT(modem)"},
-  {
-    "device": "modem",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]}
-    ]
-  },
-  {
-    "at": [{"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]}],
-    "device": "modem"
-  },
-  {
-    "at": [
-      {
-        "command": "AT+CPMS=?",
-        "reply": ["+CPMS: (\"ME\",\"SM\"),(\"ME\",\"SM\"),(\"ME\",\"SM\")", "OK"]
-      }
-    ],
-    "device": "modem"
-  },
-  {
-    "at": [{"command": "AT+CPMS=\"ME\"", "reply": ["+CPMS: 1,20,0,20,0,20", "OK"]}],
-    "device": "modem"
-  },
-  {
-    "at": [
-      {
-        "command": "AT+CMGL=4",
-        "reply": [
-          "+CMGL: 7,1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      }
-    ],
-    "device": "modem"
-  },
-  {
-    "at": [{"command": "AT+CPMS=\"SM\"", "reply": ["+CPMS: 0,20,0,20,0,20", "OK"]}],
-    "device": "modem"
-  },
-  {"at": [{"command": "AT+CMGL=4", "reply": ["OK"]}], "device": "modem"},
-  {
-    "at": [{"command": "AT+CPMS=\"ME\"", "reply": ["+CPMS: 1,20,0,20,0,20", "OK"]}],
-    "device": "modem"
-  },
-  {
-    "device": "modem",
-    "read": [
-      {
-        "command": "AT+CMGR=7",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "modem",
-    "request": {
-      "destination": "webhook",
-      "idempotency_key": "7e7b504e374cf00a49c5a93fb7bcc90cc35e8dcd14c4e48e31758b4b50dc0412",
-      "path": "/sms",
-      "payload": {
-        "content": "Code 123456",
-        "date": "2026-12-25T12:34:56+00:00",
-        "partial": false,
-        "receiver": null,
-        "sender": "+15550102034"
-      }
-    },
-    "webhook": 200
-  },
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=7",
-        "reply": [
-          "+CMGR: 1,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=7", "reply": ["OK"]}
-    ],
-    "device": "modem"
-  }
-]
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+
+03. at [modem]
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+
+04. at [modem]
+    > AT+CPMS=?
+    < +CPMS: ("ME","SM"),("ME","SM"),("ME","SM")
+    < OK
+
+05. at [modem]
+    > AT+CPMS="ME"
+    < +CPMS: 1,20,0,20,0,20
+    < OK
+
+06. at [modem]
+    > AT+CMGL=4
+    < +CMGL: 7,1,,29
+    < $PDU(1)
+    < OK
+
+07. at [modem]
+    > AT+CPMS="SM"
+    < +CPMS: 0,20,0,20,0,20
+    < OK
+
+08. at [modem]
+    > AT+CMGL=4
+    < OK
+
+09. at [modem]
+    > AT+CPMS="ME"
+    < +CPMS: 1,20,0,20,0,20
+    < OK
+
+10. read [modem]
+    > AT+CMGR=7
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+
+11. webhook [modem]  POST /sms  -> HTTP 200
+    Idempotency-Key: 7e7b504e374cf00a49c5a93fb7bcc90cc35e8dcd14c4e48e31758b4b50dc0412
+    {
+      "content": "Code 123456",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": null,
+      "sender": "+15550102034"
+    }
+
+12. delete [modem]
+    > AT+CMGR=7
+    < +CMGR: 1,,29
+    < $PDU(1)
+    < OK
+    > AT+CMGD=7
+    < OK

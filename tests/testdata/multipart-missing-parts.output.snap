@@ -3,74 +3,59 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/multipart-missing-parts.input.json
 ---
-[
-  {"connect": "modem", "port": "$PORT(modem)"},
-  {
-    "device": "modem",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {
-    "device": "modem",
-    "scan": [
-      {
-        "command": "AT+CMGL=4",
-        "reply": [
-          "+CMGL: 1,1,,30",
-          "07915155100000F1440B915155102030F40000622152214365000C0500032A0302EE6F399B0C",
-          "OK"
-        ]
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. scan [modem]
+    > AT+CMGL=4
+    < +CMGL: 1,1,,30
+    < $PDU(1)
+    < OK
+    > AT+CMGR=1
+    < +CMGR: 1,,30
+    < $PDU(1)
+    < OK
+
+04. webhook [modem]  POST /sms  -> HTTP 200
+    Idempotency-Key: 0893ba39611957d4584c0aec8ae85b0eb35bc75cce2a22f964f2b52eac6b2913
+    {
+      "content": "<MISSING PART #1>world<MISSING PART #3>",
+      "date": "2026-12-25T12:34:56+00:00",
+      "multipart": {
+        "complete": false,
+        "missing_parts": [
+          1,
+          3
+        ],
+        "parts_count": 3,
+        "received_parts": [
+          2
+        ],
+        "reference": "42-3"
       },
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,30",
-          "07915155100000F1440B915155102030F40000622152214365000C0500032A0302EE6F399B0C",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "modem",
-    "request": {
-      "destination": "webhook",
-      "idempotency_key": "0893ba39611957d4584c0aec8ae85b0eb35bc75cce2a22f964f2b52eac6b2913",
-      "path": "/sms",
-      "payload": {
-        "content": "<MISSING PART #1>world<MISSING PART #3>",
-        "date": "2026-12-25T12:34:56+00:00",
-        "multipart": {
-          "complete": false,
-          "missing_parts": [1, 3],
-          "parts_count": 3,
-          "received_parts": [2],
-          "reference": "42-3"
-        },
-        "receiver": "+12025550101",
-        "sender": "+15550102034"
-      }
-    },
-    "webhook": 200
-  },
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=1",
-        "reply": [
-          "+CMGR: 1,,30",
-          "07915155100000F1440B915155102030F40000622152214365000C0500032A0302EE6F399B0C",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=1", "reply": ["OK"]}
-    ],
-    "device": "modem"
-  }
-]
+      "receiver": "+12025550101",
+      "sender": "+15550102034"
+    }
+
+05. delete [modem]
+    > AT+CMGR=1
+    < +CMGR: 1,,30
+    < $PDU(1)
+    < OK
+    > AT+CMGD=1
+    < OK

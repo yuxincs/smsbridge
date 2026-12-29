@@ -3,40 +3,29 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/cli-options.input.json
 ---
-[
-  {
-    "cli": ["device", "add", "--help"],
-    "exit_code": 0,
-    "stdout": [
-      "Register, enable and start one modem.",
-      "",
-      "With no port, choose an eligible modem by its /dev/serial/by-id/ path. Offline and non-interactive setup require a port. For scripts, set SMSBRIDGE_WEBHOOK_URL or pipe the URL on standard input. Registration starts processing existing SMS immediately.",
-      "",
-      "Usage: smsbridge device add [OPTIONS] <NAME>",
-      "",
-      "Arguments:",
-      "  <NAME>",
-      "          Short instance name, for example modem1",
-      "",
-      "Options:",
-      "      --port <PORT>",
-      "          Skip discovery with this AT port or SMSBRIDGE_SERIAL_PORT",
-      "",
-      "      --receiver <RECEIVER>",
-      "          Unique SIM phone number or label, or set SMSBRIDGE_RECEIVER",
-      "",
-      "  -h, --help",
-      "          Print help (see a summary with '-h')"
-    ]
-  },
-  {
-    "cli": ["device", "add", "office", "--webhook", "<redacted>"],
-    "exit_code": 1,
-    "stderr": ["Error: unexpected arguments, see --help or device --help"]
-  },
-  {
-    "cli": ["--install", "extra"],
-    "exit_code": 1,
-    "stderr": ["Error: unexpected arguments, see --help or device --help"]
-  }
-]
+01. cli  smsbridge device add --help  (exit 0)
+    stdout | Register, enable and start one modem.
+    stdout | ""
+    stdout | With no port, choose an eligible modem by its /dev/serial/by-id/ path. Offline and non-interactive setup require a port. For scripts, set SMSBRIDGE_WEBHOOK_URL or pipe the URL on standard input. Registration starts processing existing SMS immediately.
+    stdout | ""
+    stdout | Usage: smsbridge device add [OPTIONS] <NAME>
+    stdout | ""
+    stdout | Arguments:
+    stdout |   <NAME>
+    stdout |           Short instance name, for example modem1
+    stdout | ""
+    stdout | Options:
+    stdout |       --port <PORT>
+    stdout |           Skip discovery with this AT port or SMSBRIDGE_SERIAL_PORT
+    stdout | ""
+    stdout |       --receiver <RECEIVER>
+    stdout |           Unique SIM phone number or label, or set SMSBRIDGE_RECEIVER
+    stdout | ""
+    stdout |   -h, --help
+    stdout |           Print help (see a summary with '-h')
+
+02. cli  smsbridge device add office --webhook <redacted>  (exit 1)
+    stderr | Error: unexpected arguments, see --help or device --help
+
+03. cli  smsbridge --install extra  (exit 1)
+    stderr | Error: unexpected arguments, see --help or device --help

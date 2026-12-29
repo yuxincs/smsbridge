@@ -3,39 +3,35 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/skip-drafts-and-invalid-listings.input.json
 ---
-[
-  {"connect": "modem", "port": "$PORT(modem)"},
-  {
-    "device": "modem",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {
-    "at": [
-      {
-        "command": "AT+CMGL=4",
-        "reply": [
-          "+CMGL: 1,2,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "+CMGL: 2,3,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "+CMGL: 3,4,,29",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "+CMGL: 4,0,,bad",
-          "07915155100000F1040B915155102030F40000622152214365000BC337B90C8AC966B49A0D",
-          "+CMGL: 5,\"REC READ\",\"+15550102034\",,",
-          "Unexpected text mode",
-          "+CMTI: \"XX\",6",
-          "OK"
-        ]
-      }
-    ],
-    "device": "modem"
-  }
-]
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. at [modem]
+    > AT+CMGL=4
+    < +CMGL: 1,2,,29
+    < $PDU(1)
+    < +CMGL: 2,3,,29
+    < $PDU(1)
+    < +CMGL: 3,4,,29
+    < $PDU(1)
+    < +CMGL: 4,0,,bad
+    < $PDU(1)
+    < +CMGL: 5,"REC READ","+15550102034",,
+    < Unexpected text mode
+    < +CMTI: "XX",6
+    < OK

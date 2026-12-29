@@ -19,7 +19,7 @@ const STORES: &str = r#"+CPMS: ("SM"),("SM"),("SM")"#;
 #[serde(deny_unknown_fields)]
 pub struct Sms {
     slot: u32,
-    pdu: String,
+    pub pdu: String,
 }
 
 impl Sms {
@@ -159,7 +159,7 @@ impl Modem {
         Ok(json!({"command": command, "reply": lines}))
     }
 
-    pub fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
+    fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
         let actual = self.expect(command)?;
         let exchange = self.reply(actual, reply)?;
         self.exchanges.push(exchange);

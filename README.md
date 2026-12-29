@@ -24,7 +24,7 @@ cargo build --release --locked
 target/release/smsbridge --help
 ```
 
-All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON event scripts with Insta snapshots in `tests/testdata/`. Each event records its result, including CLI prompts, modem commands and replies, and webhook payloads. The [USB discovery scenario](tests/testdata/usb-discovery.input.json) exercises registration through delivery and removal with simulated hardware.
+All tests run the compiled binary. [End-to-end scenarios](tests/README.md) pair JSON event scripts with numbered [Insta transcripts](tests/testdata/gsm-padding.output.snap) in `tests/testdata/`. Each step records its result, including CLI prompts, modem commands and replies, and JSON webhook bodies. The [USB discovery scenario](tests/testdata/usb-discovery.input.json) exercises registration through delivery and removal with simulated hardware.
 
 For a foreground run without systemd, stop other readers of the AT port, set `SMSBRIDGE_WEBHOOK_URL` and `SMSBRIDGE_SERIAL_PORT`, then start `target/release/smsbridge`. Run `smsbridge --help` for all environment variables. With no arguments the executable reads its environment directly.
 

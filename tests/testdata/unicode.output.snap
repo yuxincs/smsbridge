@@ -3,62 +3,49 @@ source: tests/e2e.rs
 expression: transcript
 input_file: tests/testdata/unicode.input.json
 ---
-[
-  {"connect": "modem", "port": "$PORT(modem)"},
-  {
-    "device": "modem",
-    "start": [
-      {"command": "AT", "reply": ["OK"]},
-      {"command": "AT+CMGF=0", "reply": ["OK"]},
-      {"command": "AT+CSCS=\"IRA\"", "reply": ["OK"]},
-      {"command": "AT+CNMI=2,1,0,0,0", "reply": ["OK"]},
-      {"command": "AT+CPMS?", "reply": ["+CPMS: \"SM\",0,20,\"SM\",0,20,\"SM\",0,20", "OK"]},
-      {"command": "AT+CPMS=?", "reply": ["+CPMS: (\"SM\"),(\"SM\"),(\"SM\")", "OK"]}
-    ]
-  },
-  {"device": "modem", "scan": [{"command": "AT+CMGL=4", "reply": ["OK"]}]},
-  {
-    "device": "modem",
-    "notify": [
-      {"send": ["+CMTI: \"SM\",4"]},
-      {
-        "command": "AT+CMGR=4",
-        "reply": [
-          "+CMGR: 1,,41",
-          "07915155100000F1040B915155102030F4000862215221436500169A8C8BC17801002000310032003300340020D83DDE0A",
-          "OK"
-        ]
-      }
-    ]
-  },
-  {
-    "device": "modem",
-    "request": {
-      "destination": "webhook",
-      "idempotency_key": "412882bbda986a93a05ae133423356afd580a1713a74f96785d2374b45f8b8ae",
-      "path": "/sms",
-      "payload": {
-        "content": "验证码 1234 😊",
-        "date": "2026-12-25T12:34:56+00:00",
-        "partial": false,
-        "receiver": null,
-        "sender": "+15550102034"
-      }
-    },
-    "webhook": 200
-  },
-  {
-    "delete": [
-      {
-        "command": "AT+CMGR=4",
-        "reply": [
-          "+CMGR: 1,,41",
-          "07915155100000F1040B915155102030F4000862215221436500169A8C8BC17801002000310032003300340020D83DDE0A",
-          "OK"
-        ]
-      },
-      {"command": "AT+CMGD=4", "reply": ["OK"]}
-    ],
-    "device": "modem"
-  }
-]
+01. connect [modem]  $PORT(modem)
+
+02. start [modem]
+    > AT
+    < OK
+    > AT+CMGF=0
+    < OK
+    > AT+CSCS="IRA"
+    < OK
+    > AT+CNMI=2,1,0,0,0
+    < OK
+    > AT+CPMS?
+    < +CPMS: "SM",0,20,"SM",0,20,"SM",0,20
+    < OK
+    > AT+CPMS=?
+    < +CPMS: ("SM"),("SM"),("SM")
+    < OK
+
+03. scan [modem]
+    > AT+CMGL=4
+    < OK
+
+04. notify [modem]
+    < +CMTI: "SM",4
+    > AT+CMGR=4
+    < +CMGR: 1,,41
+    < $PDU(1)
+    < OK
+
+05. webhook [modem]  POST /sms  -> HTTP 200
+    Idempotency-Key: 412882bbda986a93a05ae133423356afd580a1713a74f96785d2374b45f8b8ae
+    {
+      "content": "验证码 1234 😊",
+      "date": "2026-12-25T12:34:56+00:00",
+      "partial": false,
+      "receiver": null,
+      "sender": "+15550102034"
+    }
+
+06. delete [modem]
+    > AT+CMGR=4
+    < +CMGR: 1,,41
+    < $PDU(1)
+    < OK
+    > AT+CMGD=4
+    < OK
