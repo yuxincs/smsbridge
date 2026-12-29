@@ -1,6 +1,6 @@
 # End-to-end tests
 
-Run `cargo test --locked` to exercise the compiled `smsbridge` binary. The [scenario runner](e2e.rs) executes each JSON script in order. Every input event has one entry at the same position in the output snapshot.
+Run `cargo test --locked` to exercise the compiled `smsbridge` binary. The [scenario runner](e2e.rs) sets up a simulated modem, runs any scripted events and answers webhook requests. The numbered snapshot includes the full exchange, from initialization through the bridge’s final verification and deletion commands.
 
 Start with these examples.
 
@@ -32,25 +32,35 @@ The [offline scenario](testdata/offline-devices.input.json) checks registration,
 
 The default `"platform": "any"` runs on Linux and macOS. Use `"platform": "linux"` for staged installation and management with `DESTDIR`, and `"platform": "usb"` for interactive discovery, hot unplugging and automatic service startup. Use `"platform": "non_linux"` for behavior specific to other systems. The [Linux](testdata/cli-linux.input.json) and [non-Linux](testdata/cli-non-linux.input.json) help transcripts differ because only Linux supports `run`. [Device help and argument errors](testdata/cli-options.input.json) are shared.
 
-USB tests use `unshare` to create private Linux user and mount namespaces. They provide simulated sysfs and `/dev/serial/by-id/` entries backed by real pseudo-terminals. A [systemctl stand-in](systemctl.sh) records unit state in a private `/run`. The runner starts the actual `smsbridge run NAME` process with the saved configuration under the storage audit. No host services or real devices are used. These tests report a skip if `unshare` is unavailable, unprivileged namespace creation is blocked or the `/usr/bin/systemctl` mount point is missing.
+USB tests use `unshare` to create private Linux user and mount namespaces. They provide simulated sysfs and `/dev/serial/by-id/` entries backed by real pseudo-terminals. A [systemctl stand-in](systemctl.sh) records each start and stop in a private `/run`. After each CLI command, the runner applies those requests in order. It runs `smsbridge run NAME` with the saved configuration under the storage audit. No host services or real devices are used. These tests report a skip if `unshare` is unavailable, unprivileged namespace creation is blocked or the `/usr/bin/systemctl` mount point is missing.
 
 ## Add a scenario
 
-Create `tests/testdata/<name>.input.json`. Use synthetic phone numbers, messages and credentials. The fixtures, diffs and webhook payloads include full SMS data.
+Create `tests/testdata/<name>.input.json`. Use synthetic phone numbers, messages and credentials. Snapshots and diffs include full SMS data.
+
+For a delivery test, provide the modem’s initial contents and the HTTP responses. This is the complete [GSM padding case](testdata/gsm-padding.input.json).
 
 ```json
 {
-  "events": [
-    { "connect": "modem" },
-    "start",
-    { "expect": "AT+CMGL=4" },
-    { "send": ["OK"] },
-    "stop"
-  ]
+  "modem": {
+    "inbox": [
+      {
+        "slot": 1,
+        "pdu": "07915155100000F1040B915155102030F40000622152214365000731D98C56B3DD00"
+      }
+    ]
+  },
+  "webhook": { "responses": [200] }
 }
 ```
 
-The runner finds new inputs automatically. [Insta](https://insta.rs/) compares the transcript with `<name>.output.snap` in the same directory. The snapshot has a short metadata header linking to the input, followed by a numbered text transcript. The runner only submits a completed script to Insta. Unexpected commands, missing replies, unfinished prompts, unanswered HTTP requests and storage audit failures always fail the test.
+The runner connects a modem named `modem` and starts the real bridge. The [modem](device.rs) answers the bridge’s listing and read commands from its inbox. The [webhook](webhook.rs) captures the actual POST and returns 200. The bridge must then read the slot again and delete it. All five steps appear in the [transcript](testdata/gsm-padding.output.snap).
+
+- Use complete hex PDUs including the SMSC length byte. Each slot in an inbox must be unique.
+- Use `"modem": {"inbox": []}` for an empty initial scan. Use `"modem": {}` to script the scan yourself, for example to inject a malformed reply. Omit `modem` for a CLI-only scenario or to connect named devices explicitly.
+- Set `modem.receiver` to identify the default modem. For multiple foreground bridges, set `"receivers": {"office": "+12025550101", "home": "+12025550102"}`.
+- The runner executes `events` after setup, then answers one POST per entry in `webhook.responses` on the selected modem. An empty array expects no further requests. Use a `webhook` event for a response needed midway through a script.
+- For one SMS, a successful response covers its slots, including multipart segments. When an inbox contains distinct deliveries, identify the slots for each POST with `{"status": 200, "slots": [2, 3]}`. The [mixed-results case](testdata/mixed-webhook-results.input.json) keeps a failed SMS while deleting the successful one. The [multipart collision case](testdata/multipart-reference-collision.input.json) groups two slots into one delivery.
 
 Run one scenario by its exact name.
 
@@ -58,40 +68,46 @@ Run one scenario by its exact name.
 cargo test --locked --test e2e -- gsm-padding --exact
 ```
 
-## Events
+The runner discovers new inputs automatically. [Insta](https://insta.rs/) compares each completed transcript with `<name>.output.snap` in the same directory. Unexpected traffic, missing replies, unfinished prompts, unanswered requests, privacy violations and storage audit failures stop the run before Insta can update the snapshot.
 
-A modem name identifies the hardware in the script. It can differ from the registered service name. Connecting selects a modem. A registered service selects the modem whose port matches the saved configuration.
+## Scripted events
 
-| Event                                                  | Action and recorded result                                                                                                                          |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `{"cli": ["device", "list"]}`                          | Run the binary with the given arguments. Capture stdout, stderr, exit code and any changes to the private configuration.                            |
-| `{"input": "1"}`                                       | Answer a prompt and record output up to the next prompt or exit. Use `"$WEBHOOK_URL"` for the test server. Hidden inputs are redacted.              |
-| `{"connect": "alpha"}`                                 | Create a modem and report its stable test path. Use `"$PORT"` as a CLI argument to pass the selected modem's actual port.                           |
-| `{"disconnect": "alpha"}`                              | Unplug the modem. This also works while the CLI waits for input.                                                                                    |
-| `{"device": "alpha"}`                                  | Select an existing modem for subsequent serial and webhook events.                                                                                  |
-| `"start"`                                              | Start a foreground bridge using environment settings. Record the initialization exchanges.                                                          |
-| `{"cli": ["run", "office"]}`                           | Start a registered service using the actual staged TOML file on standard input.                                                                     |
-| `"stop"` or `"restart"`                                | Stop the selected process cleanly or restart with fresh in-memory state. Script the next scan explicitly after a restart.                           |
-| `{"expect": "AT+CMGL=4"}`                              | Require this exact command from the bridge. Send the response in a later event.                                                                     |
-| `{"send": ["OK"]}`                                     | Write response lines or unsolicited notifications to the bridge.                                                                                    |
-| `{"at": {"command": "AT+CMGL=4", "reply": ["ERROR"]}}` | Expect a command and reply in one event.                                                                                                            |
-| `{"scan": []}`                                         | Answer an inbox scan. Include message objects to list messages and answer the subsequent reads.                                                     |
-| `{"notify": {"slot": 1, "pdu": "…"}}`                  | Indicate an incoming SMS and answer the read.                                                                                                       |
-| `{"read": {"slot": 1, "pdu": "…"}}`                    | Answer a read without sending a notification.                                                                                                       |
-| `{"delete": [1, 2]}`                                   | Require each verification read followed by its deletion. Only the order of complete pairs within this event is normalized by slot.                  |
-| `{"webhook": 200}`                                     | Capture the next JSON POST for the selected receiver and respond with this HTTP status.                                                             |
-| `"hold_webhook"` and `{"respond": 204}`                | Capture a request, then answer it later on the same modem. One request can be held per modem.                                                       |
-| `"quiet"`                                              | Wait 350 ms for unexpected commands on the selected modem and check for extra HTTP requests. The runner also checks for extra activity at shutdown. |
+Use events to control timing or override the usual replies. The [retry scenario](testdata/webhook-retry.input.json) holds a POST open while a notification arrives. The [unplug scenario](testdata/usb-unplug.input.json) disconnects a modem while the CLI waits for input.
 
-Use complete hex PDUs including the SMSC length byte. Each exchange records the actual command and mock response.
+### Commands and devices
 
-The following optional fields sit alongside `events`.
+| Event                                  | Action                                                                                                                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"cli": ["device", "list"]}`          | Run the command with the storage audit on Linux. Use this for help, listings and noninteractive failures.                                   |
+| `{"admin": ["--install"]}`             | Run a successful installation, device addition or removal in the disposable Linux image. These operations may write to the image.           |
+| `{"tty": ["device", "add", "office"]}` | Start an interactive registration on a real terminal. Connected modems answer probes as the CLI sends them.                                 |
+| `{"input": "1"}`                       | Answer the current prompt. Use `"$WEBHOOK_URL"` for the test server. Hidden input is redacted.                                              |
+| `{"connect": "alpha"}`                 | Attach and select a modem. Pass its actual port to the CLI with `"$PORT"`.                                                                  |
+| `{"disconnect": "alpha"}`              | Unplug a modem. Both plugging and unplugging are allowed during a prompt.                                                                   |
+| `{"device": "alpha"}`                  | Select an existing modem for subsequent serial and webhook events.                                                                          |
+| `"start"`                              | Start a foreground bridge on the selected modem and handle initialization.                                                                  |
+| `{"run": "office"}`                    | Run a registered service using its saved TOML on standard input. The registered port selects the hardware, which can have a different name. |
+| `"stop"` or `"restart"`                | Stop cleanly or restart with fresh process state. Supply the next scan after a restart.                                                     |
 
-- `"receivers": {"alpha": "+12025550101", "beta": "+12025550102"}` assigns receivers to foreground bridges. They default to no receiver.
-- `"heartbeat": true` enables foreground health reports and `"multipart_timeout_secs": 2` shortens the assembly timeout. Registered services use their own configuration.
-- `"manual_storage": true` leaves the storage queries after `AT+CNMI` to the script. By default the mock reports a single SIM store (`SM`).
+Noninteractive `device add` commands receive the test server URL on standard input. Successful noninteractive registration requires a receiver and a port. Use `tty` for a live prompt, even when discovery is expected to fail before the first prompt.
 
-For `device add`, use consecutive `input` events for interactive prompts. A non-interactive add receives the test server URL on standard input and needs a receiver argument. An installation staged with `DESTDIR` also needs an explicit port.
+### Modem and HTTP interactions
+
+| Event                                                  | Action                                                                                                                                      |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `{"scan": []}`                                         | Replace the simulated inbox, answer a listing and serve the requested slots in wire order.                                                  |
+| `{"notify": {"slot": 1, "pdu": "…"}}`                  | Store or replace a message, send a notification and answer the read.                                                                        |
+| `{"read": {"slot": 1, "pdu": "…"}}`                    | Supply a slot’s contents during a read without sending a notification.                                                                      |
+| `{"at": {"command": "AT+CMGL=4", "reply": ["ERROR"]}}` | Require an exact command and give a raw reply.                                                                                              |
+| `{"expect": "AT+CMGL=4"}` and `{"send": ["OK"]}`       | Split a command and its reply across steps. Use `send` alone for unsolicited modem lines.                                                   |
+| `{"webhook": 200}`                                     | Capture the next POST for the selected receiver and reply immediately.                                                                      |
+| `"hold_webhook"` and `{"respond": 204}`                | Capture a POST and reply later. Each bridge can hold one request.                                                                           |
+| `"drain"`                                              | Wait for outstanding verification and deletion pairs before switching devices or stopping a service. This happens automatically at the end. |
+| `"quiet"`                                              | Wait 350 ms for unexpected serial activity and check for extra HTTP requests.                                                               |
+
+The runner requires a successful SMS response and a fresh verification read from the simulated inbox before allowing deletion. To script a deletion failure, use a [read followed by a raw delete reply](testdata/failed-deletion-retry.input.json). A heartbeat cannot authorize a deletion. Replacing a slot while a request is pending invalidates the old confirmation. For multipart messages, the transcript sorts only complete read/delete pairs by slot after checking wire order.
+
+Optional top-level settings include `"heartbeat": true` for foreground health reports and `"multipart_timeout_secs": 2` to shorten assembly time. Registered services use their own configuration. Set `"manual_storage": true` to script the storage queries after `AT+CNMI`. The default modem reports one SIM store (`SM`).
 
 ## Format test data
 
@@ -99,7 +115,7 @@ Run `make fmt` from the project root to format Rust with rustfmt and supported f
 
 ## Reading a snapshot
 
-Step numbers match the input events, starting at 01. Brackets identify the modem. `>` marks a command from the bridge and `<` marks a reply or notification from the modem. A single step can include several exchanges.
+Step numbers start at 01 and include automatic setup, scripted events and final exchanges. Brackets identify the modem. `>` marks a command from the bridge and `<` marks a reply or notification from the modem. A single step can include several exchanges.
 
 ```text
 05. notify [modem]
@@ -114,7 +130,7 @@ Step numbers match the input events, starting at 01. Brackets identify the modem
 
 In the [retry transcript](testdata/webhook-retry.output.snap), compare the POST in step 04 with the retry in step 09. Each request shows the path, the `Idempotency-Key` header when present and the full JSON body. The temporary server address is omitted. The HTTP status appears on the step that sends the response.
 
-CLI steps show the arguments, output streams and exit code when the command finishes. Input steps keep prompts and answers separate. Quoted lines preserve empty strings and trailing spaces. Hidden inputs and credentials stay redacted.
+All command modes appear as `cli` steps with the arguments, output streams and exit code when the command finishes. Input steps keep prompts and answers separate. Quoted lines preserve empty strings and trailing spaces. Hidden inputs and credentials stay redacted.
 
 In mock replies, `$PDU(1)` stands for the first distinct long hex message in the [input script](testdata/webhook-retry.input.json). The same bytes reuse the same number across reads, notifications and deletions. `$PDU(1, lowercase)` indicates the same message sent in lowercase hex. Short fragments and non-hex lines stay visible. These substitutions never apply to webhook data or CLI output.
 
