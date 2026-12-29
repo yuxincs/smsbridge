@@ -1,0 +1,35 @@
+{
+  "platform": "linux",
+  "events": [
+    { "cli": ["--install"] },
+    { "cli": ["device", "list"] },
+    { "cli": ["device", "add", "east", "--receiver", "+12025550101"] },
+    {
+      "cli": [
+        "device",
+        "add",
+        "west",
+        "--port",
+        "/dev/serial/by-id/usb-test-if02-port0",
+        "--receiver",
+        "+12025550102"
+      ]
+    },
+    {
+      "cli": [
+        "device",
+        "add",
+        "east",
+        "--port",
+        "/dev/ttyUSB7",
+        "--receiver",
+        "+12025550101"
+      ]
+    },
+    { "cli": ["device", "list"] },
+    { "cli": ["--install"] },
+    { "cli": ["device", "list"] },
+    { "cli": ["device", "remove", "east"] },
+    { "cli": ["device", "list"] }
+  ]
+}

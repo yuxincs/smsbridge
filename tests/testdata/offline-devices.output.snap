@@ -1,0 +1,47 @@
+---
+source: tests/e2e.rs
+expression: transcript
+input_file: tests/testdata/offline-devices.input.json
+---
+01. cli  smsbridge --install  (exit 0)
+    config  mode=0600  (no devices)
+
+02. cli  smsbridge device list  (exit 0)
+    stdout | No devices registered.
+
+03. cli  smsbridge device add east --receiver <redacted>  (exit 1)
+    stderr | Error: offline setup requires --port or SMSBRIDGE_SERIAL_PORT
+
+04. cli  smsbridge device add west --port /dev/serial/by-id/usb-test-if02-port0 --receiver <redacted>  (exit 0)
+    stderr | Warning! HTTP webhook sends SMS data without TLS. Use HTTPS or a trusted encrypted tunnel.
+    stdout | Staged west. Enable smsbridge@west.service after boot.
+    config  mode=0600
+      west  port=/dev/serial/by-id/usb-test-if02-port0  receiver=<redacted>  webhook_url=<redacted>
+
+05. cli  smsbridge device add east --port /dev/ttyUSB7 --receiver <redacted>  (exit 0)
+    stderr | Warning! HTTP webhook sends SMS data without TLS. Use HTTPS or a trusted encrypted tunnel.
+    stdout | Staged east. Enable smsbridge@east.service after boot.
+    config  mode=0600
+      east  port=/dev/ttyUSB7  receiver=<redacted>  webhook_url=<redacted>
+      west  port=/dev/serial/by-id/usb-test-if02-port0  receiver=<redacted>  webhook_url=<redacted>
+
+06. cli  smsbridge device list  (exit 0)
+    stdout | NAME  SERVICE       PORT
+    stdout | east  offline       /dev/ttyUSB7
+    stdout | west  offline       /dev/serial/by-id/usb-test-if02-port0
+
+07. cli  smsbridge --install  (exit 0)
+
+08. cli  smsbridge device list  (exit 0)
+    stdout | NAME  SERVICE       PORT
+    stdout | east  offline       /dev/ttyUSB7
+    stdout | west  offline       /dev/serial/by-id/usb-test-if02-port0
+
+09. cli  smsbridge device remove east  (exit 0)
+    stdout | Removed east.
+    config  mode=0600
+      west  port=/dev/serial/by-id/usb-test-if02-port0  receiver=<redacted>  webhook_url=<redacted>
+
+10. cli  smsbridge device list  (exit 0)
+    stdout | NAME  SERVICE       PORT
+    stdout | west  offline       /dev/serial/by-id/usb-test-if02-port0

@@ -21,7 +21,7 @@ use crate::{
 
 const HIDDEN: &str = "<redacted>";
 
-#[derive(serde::Deserialize)]
+#[derive(PartialEq, serde::Deserialize)]
 pub struct Registration {
     pub port: String,
     pub receiver: String,
@@ -137,17 +137,20 @@ impl Commands {
         }
         out.title = "cli".into();
         out.cli(&shown);
-        let add = matches!(args, [device, add, ..] if device == "device" && add == "add");
-        if let [device, subcommand, name, ..] = args
-            && device == "device"
-            && subcommand == "add"
-            && !name.starts_with('-')
-        {
+        let add = match args {
+            [command, action, name, ..]
+                if command == "device" && action == "add" && !name.starts_with('-') =>
+            {
+                Some(name)
+            }
+            _ => None,
+        };
+        if let Some(name) = add {
             // Some deployments use the public instance name as the receiver.
             self.public_names.push(name.clone());
         }
         if interactive {
-            ensure!(add, "only device add prompts for input");
+            ensure!(add.is_some(), "only device add prompts for input");
             #[cfg(target_os = "linux")]
             {
                 self.terminal = Some(Terminal::spawn(cmd)?);
@@ -160,27 +163,45 @@ impl Commands {
         cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .stdin(Stdio::null());
-        if add {
+        if add.is_some() {
             let (reader, mut writer) = pipe()?;
             writeln!(writer, "{url}")?;
             drop(writer);
             cmd.stdin(reader);
         }
-        // Exempt the commands which need to modify the test image. Help
-        // and malformed options also exercise the storage audit.
+        // Commands without a port cannot register a device offline. Audit
+        // those failures along with help, listings and unknown commands.
         let audited = |cmd| storage_audit::spawn(cmd, None)?.wait(TIMEOUT);
         #[cfg(target_os = "linux")]
-        let output = if matches!(args, [flag] if flag == "--install")
-            || matches!(args, [device, remove, name] if device == "device" && remove == "remove" && !name.starts_with('-'))
-            || (add
-                && args.get(2).is_some_and(|name| !name.starts_with('-'))
+        let output = match args {
+            [flag] if flag == "--install" => {
+                let output = crate::terminal::run(cmd)?;
+                if let Some(before) = &self.before {
+                    ensure!(
+                        &fs::read(self.config())? == before,
+                        "reinstall changed the configuration"
+                    );
+                }
+                output
+            }
+            [device, remove, name]
+                if device == "device"
+                    && remove == "remove"
+                    && self.registrations.contains_key(name) =>
+            {
+                crate::terminal::run(cmd)?
+            }
+            _ if add.is_some_and(|name| !self.registrations.contains_key(name))
+                && args
+                    .iter()
+                    .any(|s| s == "--port" || s.starts_with("--port="))
                 && !args
                     .iter()
-                    .any(|arg| matches!(arg.as_str(), "--help" | "-h" | "--webhook")))
-        {
-            crate::terminal::run(cmd)?
-        } else {
-            audited(cmd)?
+                    .any(|s| matches!(s.as_str(), "--help" | "-h" | "--webhook")) =>
+            {
+                crate::terminal::run(cmd)?
+            }
+            _ => audited(cmd)?,
         };
         #[cfg(not(target_os = "linux"))]
         let output = audited(cmd)?;
@@ -320,6 +341,10 @@ impl Commands {
                     && !device.port.is_empty(),
                 "incomplete registration"
             );
+            // The transcript hides credentials, so verify them before redaction.
+            if let Some(previous) = self.registrations.get(name) {
+                ensure!(previous == device, "existing registration was modified");
+            }
             let port = transcript::word(&self.normalize(&device.port));
             out.lines.push(format!(
                 "  {name}  port={port}  receiver={HIDDEN}  webhook_url={HIDDEN}"
