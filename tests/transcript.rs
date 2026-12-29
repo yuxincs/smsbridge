@@ -83,10 +83,8 @@ fn format_event(index: usize, event: Value, pdus: &HashMap<&str, String>) -> Str
     if let Some(command) = fields.remove("command") {
         body.push(format!("    > {}", line(&command)));
     }
-    for key in ["reply", "lines"] {
-        if let Some(lines) = fields.remove(key) {
-            replies(&mut body, "    ", &lines, pdus);
-        }
+    if let Some(lines) = fields.remove("lines") {
+        replies(&mut body, "    ", &lines, pdus);
     }
     if let Some(traffic) = fields.remove("exchanges") {
         exchanges(&mut body, "    ", &traffic, pdus);

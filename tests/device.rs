@@ -159,7 +159,7 @@ impl Modem {
         Ok(json!({"command": command, "reply": lines}))
     }
 
-    fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
+    pub fn at(&mut self, command: &str, reply: &[String]) -> Result<()> {
         let actual = self.expect(command)?;
         let exchange = self.reply(actual, reply)?;
         self.exchanges.push(exchange);

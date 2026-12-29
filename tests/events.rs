@@ -157,7 +157,13 @@ impl Runner<'_> {
                 "expected CLI input"
             );
         }
-        match event {
+        let name = self.selected.clone();
+        let worker = || {
+            self.workers
+                .get(&name)
+                .context("start the selected modem first")
+        };
+        let mut result = match event {
             Event::Connect(name) => return self.connect(name),
             Event::Disconnect(name) => return self.disconnect(name),
             Event::Device(name) => {
@@ -174,35 +180,24 @@ impl Runner<'_> {
                 self.complete_cli(&mut result)?;
                 return Ok(result);
             }
-            _ => {}
-        }
-        let name = self.selected.clone();
-        ensure!(!name.is_empty(), "connect a modem first");
-        if matches!(event, Event::Start) {
-            return Ok(json!({"event":"start","device":name,"exchanges":self.start(None)?}));
-        }
-        let worker = self
-            .workers
-            .get(&name)
-            .context("start the selected modem first")?;
-        let mut result = match event {
+            Event::Start => json!({"event":"start","exchanges":self.start(None)?}),
             Event::Stop => {
                 let mut stopped = self.stop(&name)?;
                 stopped["event"] = json!("stop");
                 stopped
             }
             Event::Restart => {
-                let service = worker.service.clone();
+                let service = worker()?.service.clone();
                 self.stop(&name)?;
                 json!({"event":"restart","exchanges":self.start(service)?})
             }
             Event::Webhook(status) => {
-                let request = self.hook.receive(&name, worker.receiver.as_deref())?;
+                let request = self.hook.receive(&name, worker()?.receiver.as_deref())?;
                 self.hook.respond(&name, *status)?;
                 json!({"event":"webhook","status":status,"request":request})
             }
             Event::HoldWebhook => {
-                let request = self.hook.receive(&name, worker.receiver.as_deref())?;
+                let request = self.hook.receive(&name, worker()?.receiver.as_deref())?;
                 json!({"event":"hold_webhook","request":request})
             }
             Event::Respond(status) => {
@@ -210,59 +205,48 @@ impl Runner<'_> {
                 json!({"event":"respond","status":status})
             }
             Event::Quiet => {
-                self.devices
-                    .get_mut(&name)
-                    .context("modem disconnected")?
-                    .modem
-                    .quiet()?;
+                self.modem()?.quiet()?;
                 self.hook.quiet()?;
                 json!({"event":"quiet"})
             }
-            _ => {
-                let modem = &mut self
-                    .devices
-                    .get_mut(&name)
-                    .context("modem disconnected")?
-                    .modem;
-                let kind = match event {
-                    Event::Scan(messages) => {
-                        modem.scan(messages)?;
-                        "scan"
-                    }
-                    Event::Notify(sms) => {
-                        modem.notify(sms)?;
-                        "notify"
-                    }
-                    Event::Read(sms) => {
-                        modem.read(sms)?;
-                        "read"
-                    }
-                    Event::Delete(slots) => {
-                        modem.delete(slots)?;
-                        "delete"
-                    }
-                    Event::At { command, reply } => {
-                        let actual = modem.expect_command(command)?;
-                        modem.send(reply)?;
-                        return Ok(
-                            json!({"event":"at","device":name,"command":actual,"reply":reply}),
-                        );
-                    }
-                    Event::Expect(command) => {
-                        let actual = modem.expect_command(command)?;
-                        return Ok(json!({"event":"expect","device":name,"command":actual}));
-                    }
-                    Event::Send(lines) => {
-                        modem.send(lines)?;
-                        return Ok(json!({"event":"send","device":name,"lines":lines}));
-                    }
-                    _ => unreachable!(),
-                };
-                json!({"event":kind,"exchanges":modem.take_exchanges()})
+            Event::Scan(messages) => self.exchange("scan", |m| m.scan(messages))?,
+            Event::Notify(sms) => self.exchange("notify", |m| m.notify(sms))?,
+            Event::Read(sms) => self.exchange("read", |m| m.read(sms))?,
+            Event::Delete(slots) => self.exchange("delete", |m| m.delete(slots))?,
+            Event::At { command, reply } => self.exchange("at", |m| m.at(command, reply))?,
+            Event::Expect(command) => {
+                let actual = self.modem()?.expect_command(command)?;
+                json!({"event":"expect","command":actual})
+            }
+            Event::Send(lines) => {
+                self.modem()?.send(lines)?;
+                json!({"event":"send","lines":lines})
             }
         };
         result["device"] = json!(name);
         Ok(result)
+    }
+
+    fn modem(&mut self) -> Result<&mut Modem> {
+        ensure!(
+            self.workers.contains_key(&self.selected),
+            "start the selected modem first"
+        );
+        let connection = self
+            .devices
+            .get_mut(&self.selected)
+            .context("modem disconnected")?;
+        Ok(&mut connection.modem)
+    }
+
+    fn exchange(
+        &mut self,
+        kind: &str,
+        action: impl FnOnce(&mut Modem) -> Result<()>,
+    ) -> Result<Value> {
+        let modem = self.modem()?;
+        action(modem)?;
+        Ok(json!({"event":kind,"exchanges":modem.take_exchanges()}))
     }
 
     fn connect(&mut self, name: &str) -> Result<Value> {
