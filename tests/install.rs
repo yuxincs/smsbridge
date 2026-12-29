@@ -116,80 +116,43 @@ fn installs_two_units_using_one_private_config_and_preserves_it_on_upgrade() -> 
 }
 
 #[test]
-fn imports_previous_settings_once_without_altering_the_originals() -> Result<()> {
+fn installation_ignores_existing_environment_files() -> Result<()> {
     let dir = systemd_image()?;
     let root = dir.path();
-    let legacy = root.join("etc/smsbridge.env");
+    let standalone = root.join("etc/smsbridge.env");
     let device = root.join("etc/smsbridge/office.env");
-    let path = root.join("etc/smsbridge.toml");
     fs::create_dir_all(device.parent().unwrap())?;
-    let single = format!(
-        "SMSBRIDGE_SERIAL_PORT=/dev/ttyUSB5\nSMSBRIDGE_WEBHOOK_URL={SECRET}\nSMSBRIDGE_HEALTH_INTERVAL_SECS=0\n"
-    );
-    let named = format!(
-        "# office\nSMSBRIDGE_SERIAL_PORT=/dev/ttyUSB7\nSMSBRIDGE_RECEIVER='office'\n\
-         SMSBRIDGE_WEBHOOK_URL=\"{SECRET}?a=$value&b=2#frag\"\n\
-         SMSBRIDGE_BAUD_RATE=9600\nSMSBRIDGE_MULTIPART_TIMEOUT_SECS=40\n"
-    );
-    for (path, data) in [(&legacy, &single), (&device, &named)] {
-        fs::write(path, data)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-    }
+    let settings = format!("SMSBRIDGE_SERIAL_PORT=/dev/ttyUSB5\nSMSBRIDGE_WEBHOOK_URL={SECRET}\n");
+    fs::write(&standalone, &settings)?;
+    fs::set_permissions(&standalone, fs::Permissions::from_mode(0o600))?;
+    fs::write(&device, "invalid assignment")?;
+
     assert!(install(Path::new(EXE), root)?.status.success());
-    let before = fs::read_to_string(&path)?;
-    let doc = before.parse::<toml_edit::DocumentMut>()?;
-    assert_eq!(doc["standalone"]["port"].as_str(), Some("/dev/ttyUSB5"));
-    assert_eq!(doc["standalone"]["webhook_url"].as_str(), Some(SECRET));
     assert_eq!(
-        doc["standalone"]["health_interval_secs"].as_integer(),
-        Some(0)
+        fs::read(root.join("etc/smsbridge.toml"))?,
+        include_bytes!("../src/install/smsbridge.toml.example")
     );
-    let entry = &doc["devices"]["office"];
-    assert_eq!(
-        entry["webhook_url"].as_str(),
-        Some(format!("{SECRET}?a=$value&b=2#frag").as_str())
-    );
-    assert_eq!(entry["port"].as_str(), Some("/dev/ttyUSB7"));
-    assert_eq!(entry["receiver"].as_str(), Some("office"));
-    assert_eq!(entry["baud_rate"].as_integer(), Some(9600));
-    assert_eq!(entry["multipart_timeout_secs"].as_integer(), Some(40));
-    assert_eq!(fs::read_to_string(&legacy)?, single);
-    assert_eq!(fs::read_to_string(&device)?, named);
-    fs::write(device, "SMSBRIDGE_WEBHOOK_URL=invalid\n")?;
-    assert!(install(Path::new(EXE), root)?.status.success());
-    assert_eq!(fs::read_to_string(path)?, before);
+    assert_eq!(fs::read_to_string(standalone)?, settings);
+    assert_eq!(fs::read_to_string(device)?, "invalid assignment");
     Ok(())
 }
 
 #[test]
-fn incomplete_migration_never_replaces_the_previous_installation() -> Result<()> {
+fn invalid_configuration_leaves_the_installed_unit_untouched() -> Result<()> {
     let dir = systemd_image()?;
     let root = dir.path();
-    let config = root.join("etc/smsbridge.toml");
     let unit = root.join("etc/systemd/system/smsbridge@.service");
-    let legacy = root.join("etc/smsbridge/old.env");
-    fs::create_dir_all(legacy.parent().unwrap())?;
+    let config = root.join("etc/smsbridge.toml");
     fs::create_dir_all(unit.parent().unwrap())?;
     fs::write(&unit, "original")?;
-    let standalone = root.join("etc/smsbridge.env");
-    fs::write(&standalone, format!("SMSBRIDGE_WEBHOOK_URL={SECRET}\n"))?;
-    fs::set_permissions(&standalone, fs::Permissions::from_mode(0o600))?;
+    let settings = format!("[standalone]\nwebhook_url = '{SECRET}'\n");
+    fs::write(&config, &settings)?;
+    fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
+
     let output = install(Path::new(EXE), root)?;
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("missing port"));
-    assert!(!config.exists());
-    assert_eq!(fs::read_to_string(&unit)?, "original");
-    fs::remove_file(standalone)?;
-
-    fs::write(&legacy, format!("SMSBRIDGE_WEBHOOK_URL=\"{SECRET}\n"))?;
-    fs::set_permissions(&legacy, fs::Permissions::from_mode(0o600))?;
-    assert!(!install(Path::new(EXE), root)?.status.success());
-    assert!(!config.exists());
-    assert_eq!(fs::read_to_string(&unit)?, "original");
-    fs::remove_file(&legacy)?;
-    symlink(&unit, &legacy)?;
-    assert!(!install(Path::new(EXE), root)?.status.success());
-    assert!(!config.exists());
+    assert_eq!(fs::read_to_string(config)?, settings);
     assert_eq!(fs::read_to_string(unit)?, "original");
     Ok(())
 }

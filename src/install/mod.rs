@@ -1,7 +1,6 @@
 //! Explicit Linux administration. The bridge never enters this code.
 pub mod device;
 mod discovery;
-mod migrate;
 
 use std::{
     env,
@@ -19,6 +18,7 @@ use tempfile::NamedTempFile;
 use crate::SYSTEMD_ONLY;
 
 const CONFIG_PATH: &str = "etc/smsbridge.toml";
+const CONFIG_TEMPLATE: &[u8] = include_bytes!("smsbridge.toml.example");
 
 fn service(user: &str, instance: &str) -> String {
     format!(
@@ -120,17 +120,14 @@ fn install(root: &Path) -> Result<()> {
     let unit = root.join("etc/systemd/system/smsbridge.service");
     let template = root.join("etc/systemd/system/smsbridge@.service");
     let binary = root.join("usr/local/bin/smsbridge");
-    let existing = private_config(&config)?;
+    let has_config = private_config(&config)?.is_some();
     regular_file(&unit)?;
     regular_file(&template)?;
     regular_file(&binary)?;
 
-    let initial = if existing.is_none() {
-        Some(migrate::initial(root)?)
-    } else {
+    if has_config {
         crate::registry::Registry::parse(&fs::read_to_string(&config)?)?;
-        None
-    };
+    }
 
     // Finish staging all files before replacing any of them. Rename also works
     // when the installed executable is running or is the installer itself.
@@ -140,8 +137,8 @@ fn install(root: &Path) -> Result<()> {
     let instance = service("smsbridge-%i", " %i");
     let new_unit = stage(&unit, single.as_bytes(), 0o644)?;
     let new_template = stage(&template, instance.as_bytes(), 0o644)?;
-    if let Some(settings) = initial {
-        stage(&config, settings.as_bytes(), 0o600)?
+    if !has_config {
+        stage(&config, CONFIG_TEMPLATE, 0o600)?
             .persist_noclobber(&config)
             .context("creating smsbridge.toml")?;
     }

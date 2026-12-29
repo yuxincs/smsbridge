@@ -45,7 +45,7 @@ On Debian or Armbian running systemd, install from the directory containing the 
 sudo ./smsbridge --install
 ```
 
-`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.toml` (mode `0600`) if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation leaves existing services running. Only explicit administration commands (`--install`, `device add` and `device remove`) write files. Forwarding and listing keep no application state on disk.
+`--install` installs `/usr/local/bin/smsbridge`, writes `smsbridge.service` and `smsbridge@.service` under `/etc/systemd/system/`, creates a root-only `/etc/smsbridge.toml` (mode `0600`) from the bundled template if missing, and reloads systemd. Both units use [`DynamicUser=yes`](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html#DynamicUser=) to run under unprivileged accounts. Installation leaves existing services running. Only explicit administration commands (`--install`, `device add` and `device remove`) write files. Forwarding and listing keep no application state on disk.
 
 For offline installation, set `DESTDIR` to the absolute path of a mounted Linux image that already contains systemd. The installer checks the image for the systemd executable and leaves the host service manager alone.
 
@@ -53,7 +53,7 @@ For offline installation, set `DESTDIR` to the absolute path of a mounted Linux 
 
 Use `smsbridge device add NAME` once per modem. Choose a short name without personal information. Names can contain up to 21 letters, digits, hyphens or underscores and must start with a letter or digit.
 
-If migrating from the standalone service, run `sudo systemctl stop smsbridge.service && sudo systemctl disable smsbridge.service` before reusing its port. **Registration starts forwarding existing messages immediately.** Check that the port, SIM and webhook belong together. The bridge deletes each SMS on the modem after successful delivery.
+Before reusing the standalone service’s port, run `sudo systemctl stop smsbridge.service && sudo systemctl disable smsbridge.service`. **Registration starts forwarding existing messages immediately.** Check that the port, SIM and webhook belong together. The bridge deletes each SMS on the modem after successful delivery.
 
 ```sh
 sudo smsbridge device add modem1
@@ -114,15 +114,9 @@ The optional standalone `smsbridge.service` reads a `[standalone]` section in th
 
 ### Upgrades and storage
 
-If an older installation relied on the default serial port, set `port` in `[standalone]` or `SMSBRIDGE_SERIAL_PORT` in the legacy environment file before upgrading. Run `sudo ./smsbridge --install` with the new binary, then restart each active instance. Reinstalling replaces the executable and units, preserves existing TOML settings and leaves systemd drop-ins intact.
-
-If `/etc/smsbridge.toml` is absent, the installer imports the old private `/etc/smsbridge.env` and `/etc/smsbridge/NAME.env` files. It accepts the previous single-line settings and stops before replacing the units if migration fails. Once the TOML file exists, the old files are ignored. They still contain credentials, so remove them after verifying the upgrade.
+Run `sudo ./smsbridge --install` with the new binary, then restart each active instance. Reinstalling replaces the executable and units, preserves existing TOML settings and leaves systemd drop-ins intact.
 
 The [service](src/install/smsbridge.service.in) uses a read-only filesystem for ordinary files and discards stdout and stderr. It sets the core file limit to zero and disables swapping for the service on [cgroup v2](https://www.freedesktop.org/software/systemd/man/latest/systemd.resource-control.html#MemorySwapMax=). Linux may still write its own logs or filesystem metadata. To troubleshoot a named modem, stop its service and run `sudo cat /etc/smsbridge.toml | smsbridge run modem1` as a user with serial port access. Foreground logs omit message bodies, senders, receivers and webhook URLs.
-
-### Upgrade from 0.1.0
-
-Let the old service deliver its SQLite backlog before upgrading. Check that both `outbox` and `parts` are empty because that release could delete SMS from the modem before forwarding. Stop the old service and remove the obsolete `SMSBRIDGE_DATABASE` setting from `/etc/smsbridge.env`. Run `sudo ./smsbridge --install` with the new binary and start the service. Version 0.2.0 ignores that setting and leaves any old database untouched.
 
 ## Webhook contract
 
