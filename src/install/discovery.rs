@@ -96,15 +96,10 @@ fn by_id_paths() -> Result<HashMap<Node, String>> {
         let Some(path) = path.to_str().filter(|p| valid_value(p)) else {
             continue;
         };
-        if let Some(node) = identity(path) {
-            paths
-                .entry(node)
-                .and_modify(|old| {
-                    if path < old.as_str() {
-                        path.clone_into(old);
-                    }
-                })
-                .or_insert_with(|| path.to_owned());
+        if let Some(node) = identity(path)
+            && paths.get(&node).is_none_or(|old| path < old.as_str())
+        {
+            paths.insert(node, path.to_owned());
         }
     }
     Ok(paths)
@@ -118,10 +113,10 @@ fn identified_modems() -> Result<Vec<Vec<Interface>>> {
     fs::read_dir("/sys/class/tty").context("USB discovery requires sysfs, use --port")?;
     let mut groups = BTreeMap::<Location, Vec<Interface>>::new();
     for port in serialport::available_ports()? {
-        let SerialPortType::UsbPort(usb) = port.port_type else {
+        let SerialPortType::UsbPort(mut usb) = port.port_type else {
             continue;
         };
-        let Some(location) = usb.location.clone() else {
+        let Some(location) = usb.location.take() else {
             continue;
         };
         let Some(tty) = port.port_name.strip_prefix("/dev/") else {

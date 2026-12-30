@@ -4,6 +4,9 @@ use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 
 pub const DEFAULT_BAUD: u32 = 115_200;
+pub const PORT: &str = "SMSBRIDGE_SERIAL_PORT";
+pub const RECEIVER: &str = "SMSBRIDGE_RECEIVER";
+pub const WEBHOOK: &str = "SMSBRIDGE_WEBHOOK_URL";
 
 pub struct Config {
     pub webhook: Url,
@@ -32,15 +35,15 @@ pub struct Settings {
 impl Config {
     pub fn read() -> Result<Self> {
         // env::var's NotUnicode error includes the secret URL in its error chain.
-        let webhook_url = env::var_os("SMSBRIDGE_WEBHOOK_URL")
+        let webhook_url = env::var_os(WEBHOOK)
             .context("set SMSBRIDGE_WEBHOOK_URL to the destination URL")?
             .into_string()
             .map_err(|_| anyhow::anyhow!("SMSBRIDGE_WEBHOOK_URL must be valid UTF-8"))?;
         Settings {
             webhook_url,
-            port: optional_setting("SMSBRIDGE_SERIAL_PORT")?
+            port: optional_setting(PORT)?
                 .context("set SMSBRIDGE_SERIAL_PORT to the modem's AT port")?,
-            receiver: optional_setting("SMSBRIDGE_RECEIVER")?,
+            receiver: optional_setting(RECEIVER)?,
             baud_rate: number("SMSBRIDGE_BAUD_RATE")?,
             multipart_timeout_secs: number("SMSBRIDGE_MULTIPART_TIMEOUT_SECS")?,
             health_interval_secs: number("SMSBRIDGE_HEALTH_INTERVAL_SECS")?,

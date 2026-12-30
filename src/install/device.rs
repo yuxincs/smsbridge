@@ -1,7 +1,7 @@
 //! Manage named modems in the shared configuration and their systemd units.
 use std::{
     fs::{self, File},
-    io::{self, IsTerminal, Read},
+    io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
 
@@ -9,27 +9,24 @@ use anyhow::{Context, Result, ensure};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use super::{
-    CONFIG_PATH, Target, discovery, private_config, regular_file, stage, systemctl, target,
+    BINARY_PATH, CONFIG_PATH, TEMPLATE_PATH, Target, discovery, private_config, regular_file,
+    stage, systemctl, target,
 };
 use crate::{
     cli::Device,
-    config::{optional_setting, parse_webhook},
+    config::{Config, PORT, RECEIVER, WEBHOOK, optional_setting, parse_webhook},
     registry::{Registry, check_name, check_port, device_table, valid_value},
 };
-
-const PORT: &str = "SMSBRIDGE_SERIAL_PORT";
-const RECEIVER: &str = "SMSBRIDGE_RECEIVER";
-const WEBHOOK: &str = "SMSBRIDGE_WEBHOOK_URL";
 
 pub fn run(command: Device) -> Result<()> {
     let target = target()?;
     let etc = target.root.join("etc");
     let path = target.root.join(CONFIG_PATH);
-    let template = etc.join("systemd/system/smsbridge@.service");
+    let template = target.root.join(TEMPLATE_PATH);
     ensure!(
         etc.symlink_metadata().is_ok_and(|m| m.is_dir())
             && regular_file(&template)?.is_some()
-            && super::executable(&target.root.join("usr/local/bin/smsbridge")),
+            && super::executable(&target.root.join(BINARY_PATH)),
         "run smsbridge --install first"
     );
 
@@ -39,7 +36,7 @@ pub fn run(command: Device) -> Result<()> {
     match command {
         Device::List => {
             lock.lock_shared()?;
-            list(&target, &load(&path)?)
+            target.list(&load(&path)?)
         }
         Device::Add {
             name,
@@ -47,31 +44,8 @@ pub fn run(command: Device) -> Result<()> {
             receiver,
         } => {
             check_name(&name)?;
-            let entries = load(&path)?;
-            ensure!(
-                !entries.devices.contains_key(&name),
-                "device already registered"
-            );
-            let port = match configured(port, PORT)? {
-                Some(path) => discovery::Selection::explicit(path),
-                None => {
-                    ensure!(
-                        target.systemctl.is_some(),
-                        "offline setup requires --port or SMSBRIDGE_SERIAL_PORT"
-                    );
-                    ensure!(
-                        io::stdin().is_terminal(),
-                        "non-interactive setup requires --port or SMSBRIDGE_SERIAL_PORT"
-                    );
-                    let used = assignments(&target, &entries)?
-                        .into_iter()
-                        .map(|a| a.port)
-                        .collect();
-                    let Some(choice) = discovery::choose(&used)? else {
-                        return Ok(());
-                    };
-                    choice
-                }
+            let Some(port) = target.select_port(&load_for_add(&path, &name)?, port)? else {
+                return Ok(());
             };
             check_port(&port.path)?;
             let receiver = input(receiver, RECEIVER, "Receiver")?;
@@ -84,22 +58,17 @@ pub fn run(command: Device) -> Result<()> {
             // Other registrations or a USB reconnect may have happened while
             // the operator was choosing a modem and entering credentials.
             port.verify()?;
-            let mut entries = load(&path)?;
-            ensure!(
-                !entries.devices.contains_key(&name),
-                "device already registered"
-            );
-            let requested = resolve(&target, &port.path);
-            for existing in assignments(&target, &entries)? {
+            let mut entries = load_for_add(&path, &name)?;
+            let requested = target.resolve(&port.path);
+            for (unit, config) in target.assignments(&entries)? {
+                let existing = target.resolve(&config.port);
                 ensure!(
-                    existing.port != requested && !port.is_sibling(&existing.port),
-                    "serial port already assigned to {}",
-                    existing.unit
+                    existing != requested && !port.is_sibling(&existing),
+                    "serial port already assigned to {unit}"
                 );
                 ensure!(
-                    existing.receiver.as_deref() != Some(&receiver),
-                    "receiver already assigned to {}",
-                    existing.unit
+                    config.receiver.as_ref() != Some(&receiver),
+                    "receiver already assigned to {unit}"
                 );
             }
             let mut entry = Table::new();
@@ -109,7 +78,7 @@ pub fn run(command: Device) -> Result<()> {
             device_table(&mut entries.document)?.insert(&name, Item::Table(entry));
             save(&path, entries.document)?;
 
-            let unit = format!("smsbridge@{name}.service");
+            let unit = device_unit(&name);
             if let Some(ctl) = target.systemctl {
                 enable(ctl, &unit).with_context(|| {
                     format!("configuration saved, check {unit} and retry with systemctl enable and start")
@@ -129,7 +98,7 @@ pub fn run(command: Device) -> Result<()> {
                 "device is not registered"
             );
             if let Some(ctl) = target.systemctl {
-                let unit = format!("smsbridge@{name}.service");
+                let unit = device_unit(&name);
                 disable(ctl, &unit)
                     .context("could not disable the service, configuration retained")?;
             }
@@ -139,6 +108,19 @@ pub fn run(command: Device) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn device_unit(name: &str) -> String {
+    format!("smsbridge@{name}.service")
+}
+
+fn load_for_add(path: &Path, name: &str) -> Result<Registry> {
+    let entries = load(path)?;
+    ensure!(
+        !entries.devices.contains_key(name),
+        "device already registered"
+    );
+    Ok(entries)
 }
 
 fn load(path: &Path) -> Result<Registry> {
@@ -170,10 +152,7 @@ fn input(argument: Option<String>, key: &str, prompt: &str) -> Result<String> {
         rpassword::prompt_password(format!("{prompt} (hidden) > "))?
     } else {
         ensure!(key == WEBHOOK, "missing {key}");
-        let mut url = String::new();
-        io::stdin()
-            .read_to_string(&mut url)
-            .context("reading webhook URL")?;
+        let url = io::read_to_string(io::stdin()).context("reading webhook URL")?;
         url.strip_suffix("\r\n")
             .or_else(|| url.strip_suffix('\n'))
             .unwrap_or(&url)
@@ -183,64 +162,83 @@ fn input(argument: Option<String>, key: &str, prompt: &str) -> Result<String> {
     Ok(value)
 }
 
-fn list(target: &Target, entries: &Registry) -> Result<()> {
-    if entries.devices.is_empty() {
-        println!("No devices registered.");
-        return Ok(());
-    }
-    let width = entries
-        .devices
-        .keys()
-        .map(String::len)
-        .max()
-        .unwrap_or(0)
-        .max(4);
-    println!("{:width$}  {:12}  PORT", "NAME", "SERVICE");
-    for (name, config) in &entries.devices {
-        let state = match target.systemctl {
-            Some(ctl) => ServiceState::read(ctl, &format!("smsbridge@{name}.service"))?.activity,
-            None => "offline".to_owned(),
-        };
-        println!("{name:width$}  {state:12}  {}", config.port);
-    }
-    Ok(())
-}
-
-struct Assignment {
-    unit: String,
-    port: PathBuf,
-    receiver: Option<String>,
-}
-
-fn resolve(target: &Target, port: &str) -> PathBuf {
-    // Resolve stable USB aliases only on the machine running the modem.
-    if target.systemctl.is_some()
-        && let Ok(real) = Path::new(port).canonicalize()
-    {
-        return real;
-    }
-    PathBuf::from(port)
-}
-
-fn assignments(target: &Target, registry: &Registry) -> Result<Vec<Assignment>> {
-    let mut entries = Vec::new();
-    let mut add = |unit, config: &crate::config::Config| {
-        entries.push(Assignment {
-            unit,
-            port: resolve(target, &config.port),
-            receiver: config.receiver.clone(),
-        });
-    };
-    for (name, config) in &registry.devices {
-        add(format!("smsbridge@{name}.service"), config);
-    }
-    if let (Some(ctl), Some(config)) = (target.systemctl, &registry.standalone) {
-        let state = ServiceState::read(ctl, "smsbridge.service")?;
-        if state.enabled || !state.stopped() {
-            add("smsbridge.service".to_owned(), config);
+impl Target {
+    fn list(&self, entries: &Registry) -> Result<()> {
+        if entries.devices.is_empty() {
+            println!("No devices registered.");
+            return Ok(());
         }
+        let width = entries
+            .devices
+            .keys()
+            .map(String::len)
+            .max()
+            .unwrap_or(0)
+            .max(4);
+        println!("{:width$}  {:12}  PORT", "NAME", "SERVICE");
+        for (name, config) in &entries.devices {
+            let state = match self.systemctl {
+                Some(ctl) => ServiceState::read(ctl, &device_unit(name))?.activity,
+                None => "offline".to_owned(),
+            };
+            println!("{name:width$}  {state:12}  {}", config.port);
+        }
+        Ok(())
     }
-    Ok(entries)
+
+    fn select_port(
+        &self,
+        entries: &Registry,
+        port: Option<String>,
+    ) -> Result<Option<discovery::Selection>> {
+        if let Some(path) = configured(port, PORT)? {
+            return Ok(Some(discovery::Selection::explicit(path)));
+        }
+        ensure!(
+            self.systemctl.is_some(),
+            "offline setup requires --port or SMSBRIDGE_SERIAL_PORT"
+        );
+        ensure!(
+            io::stdin().is_terminal(),
+            "non-interactive setup requires --port or SMSBRIDGE_SERIAL_PORT"
+        );
+        let used = self
+            .assignments(entries)?
+            .map(|(_, config)| self.resolve(&config.port))
+            .collect();
+        discovery::choose(&used)
+    }
+
+    // Resolve stable USB aliases only on the machine running the modem.
+    fn resolve(&self, port: &str) -> PathBuf {
+        if self.systemctl.is_some()
+            && let Ok(real) = Path::new(port).canonicalize()
+        {
+            return real;
+        }
+        PathBuf::from(port)
+    }
+
+    // Named registrations always reserve their port. The optional standalone
+    // section does so only while its service is enabled or running.
+    fn assignments<'a>(
+        &self,
+        entries: &'a Registry,
+    ) -> Result<impl Iterator<Item = (String, &'a Config)>> {
+        const STANDALONE: &str = "smsbridge.service";
+        let standalone = match (self.systemctl, &entries.standalone) {
+            (Some(ctl), Some(config)) => {
+                let state = ServiceState::read(ctl, STANDALONE)?;
+                (state.enabled || !state.stopped()).then(|| (STANDALONE.to_owned(), config))
+            }
+            _ => None,
+        };
+        let named = entries
+            .devices
+            .iter()
+            .map(|(name, config)| (device_unit(name), config));
+        Ok(named.chain(standalone))
+    }
 }
 
 // Check both the current process and the boot setting. On some systemd

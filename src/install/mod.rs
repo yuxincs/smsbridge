@@ -17,7 +17,9 @@ use tempfile::NamedTempFile;
 
 use crate::SYSTEMD_ONLY;
 
+const BINARY_PATH: &str = "usr/local/bin/smsbridge";
 const CONFIG_PATH: &str = "etc/smsbridge.toml";
+const TEMPLATE_PATH: &str = "etc/systemd/system/smsbridge@.service";
 const CONFIG_TEMPLATE: &[u8] = include_bytes!("smsbridge.toml.example");
 
 fn service(user: &str, instance: &str) -> String {
@@ -118,8 +120,8 @@ fn install(root: &Path) -> Result<()> {
         ensure!(etc.is_dir(), "unsafe /etc directory");
     }
     let unit = root.join("etc/systemd/system/smsbridge.service");
-    let template = root.join("etc/systemd/system/smsbridge@.service");
-    let binary = root.join("usr/local/bin/smsbridge");
+    let template = root.join(TEMPLATE_PATH);
+    let binary = root.join(BINARY_PATH);
     let has_config = private_config(&config)?.is_some();
     regular_file(&unit)?;
     regular_file(&template)?;
