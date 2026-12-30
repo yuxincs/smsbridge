@@ -5,7 +5,7 @@ input_file: tests/testdata/usb-unplug.input.json
 ---
 01. cli  smsbridge --install  (exit 0)
     stdout | Installed smsbridge.service and smsbridge@.service.
-    stdout | Configuration is in /etc/smsbridge.toml.
+    stdout | Configuration is in /etc/smsbridge.yaml.
     stdout | Run sudo smsbridge device add NAME for each modem.
     stdout | Restart running services to apply upgrades.
     config  mode=0600  (no devices)

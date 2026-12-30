@@ -59,7 +59,7 @@ fn installs_two_units_using_one_private_config_and_preserves_it_on_upgrade() -> 
     let binary = root.join("usr/local/bin/smsbridge");
     let service = root.join("etc/systemd/system/smsbridge.service");
     let template = root.join("etc/systemd/system/smsbridge@.service");
-    let config = root.join("etc/smsbridge.toml");
+    let config = root.join("etc/smsbridge.yaml");
 
     let output = install(EXE, root)?;
     assert!(output.status.success(), "{output:?}");
@@ -78,7 +78,7 @@ fn installs_two_units_using_one_private_config_and_preserves_it_on_upgrade() -> 
     assert!(instance.contains("User=smsbridge-%i\n"));
     assert!(instance.contains("ExecStart=/usr/local/bin/smsbridge run %i\n"));
     for unit in [single, instance] {
-        assert!(unit.contains("StandardInput=file:/etc/smsbridge.toml\n"));
+        assert!(unit.contains("StandardInput=file:/etc/smsbridge.yaml\n"));
         assert!(!unit.contains("Environment"));
         assert!(unit.contains("DynamicUser=yes\n"));
         assert!(unit.contains("ProtectSystem=strict\n"));
@@ -86,13 +86,13 @@ fn installs_two_units_using_one_private_config_and_preserves_it_on_upgrade() -> 
     }
     assert_eq!(
         fs::read(&config)?,
-        include_bytes!("../src/install/smsbridge.toml.example")
+        include_bytes!("../src/install/smsbridge.yaml.example")
     );
     assert!(!root.join("etc/smsbridge.env").exists());
     assert!(!root.join("etc/smsbridge").exists());
 
     let settings =
-        format!("[standalone]\nport = '/dev/ttyUSB5'\nwebhook_url = '{SECRET}?a=1&b=2'\n");
+        format!("standalone:\n  port: /dev/ttyUSB5\n  webhook_url: '{SECRET}?a=1&b=2'\n");
     fs::write(&config, &settings)?;
     let before = config.metadata()?.ino();
     let output = install(&binary, root)?;
@@ -116,8 +116,8 @@ fn installation_ignores_existing_environment_files() -> Result<()> {
 
     assert!(install(EXE, root)?.status.success());
     assert_eq!(
-        fs::read(root.join("etc/smsbridge.toml"))?,
-        include_bytes!("../src/install/smsbridge.toml.example")
+        fs::read(root.join("etc/smsbridge.yaml"))?,
+        include_bytes!("../src/install/smsbridge.yaml.example")
     );
     assert_eq!(fs::read_to_string(standalone)?, settings);
     assert_eq!(fs::read_to_string(device)?, "invalid assignment");
@@ -129,10 +129,10 @@ fn invalid_configuration_leaves_the_installed_unit_untouched() -> Result<()> {
     let dir = systemd_image()?;
     let root = dir.path();
     let unit = root.join("etc/systemd/system/smsbridge@.service");
-    let config = root.join("etc/smsbridge.toml");
+    let config = root.join("etc/smsbridge.yaml");
     fs::create_dir_all(unit.parent().unwrap())?;
     fs::write(&unit, "original")?;
-    let settings = format!("[standalone]\nwebhook_url = '{SECRET}'\n");
+    let settings = format!("standalone:\n  webhook_url: '{SECRET}'\n");
     fs::write(&config, &settings)?;
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
 
@@ -148,7 +148,7 @@ fn invalid_configuration_leaves_the_installed_unit_untouched() -> Result<()> {
 fn rejects_symlinks_and_non_private_configuration_before_installing() -> Result<()> {
     let dir = systemd_image()?;
     let root = dir.path();
-    let config = root.join("etc/smsbridge.toml");
+    let config = root.join("etc/smsbridge.yaml");
     fs::create_dir(root.join("etc"))?;
     let other = root.join("other");
     fs::write(&other, "untouched")?;

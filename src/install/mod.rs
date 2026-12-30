@@ -18,9 +18,9 @@ use tempfile::NamedTempFile;
 use crate::SYSTEMD_ONLY;
 
 const BINARY_PATH: &str = "usr/local/bin/smsbridge";
-const CONFIG_PATH: &str = "etc/smsbridge.toml";
+const CONFIG_PATH: &str = "etc/smsbridge.yaml";
 const TEMPLATE_PATH: &str = "etc/systemd/system/smsbridge@.service";
-const CONFIG_TEMPLATE: &[u8] = include_bytes!("smsbridge.toml.example");
+const CONFIG_TEMPLATE: &[u8] = include_bytes!("smsbridge.yaml.example");
 
 fn service(user: &str, instance: &str) -> String {
     format!(
@@ -108,7 +108,7 @@ pub fn run() -> Result<()> {
     };
     systemctl(ctl, &["daemon-reload"])?;
     println!("Installed smsbridge.service and smsbridge@.service.");
-    println!("Configuration is in /etc/smsbridge.toml.");
+    println!("Configuration is in /etc/smsbridge.yaml.");
     println!("Run sudo smsbridge device add NAME for each modem.");
     println!("Restart running services to apply upgrades.");
     Ok(())
@@ -128,7 +128,7 @@ fn install(root: &Path) -> Result<()> {
     regular_file(&binary)?;
 
     if has_config {
-        crate::registry::Registry::parse(&fs::read_to_string(&config)?)?;
+        crate::registry::Registry::parse(fs::read_to_string(&config)?)?;
     }
 
     // Finish staging all files before replacing any of them. Rename also works
@@ -142,7 +142,7 @@ fn install(root: &Path) -> Result<()> {
     if !has_config {
         stage(&config, CONFIG_TEMPLATE, 0o600)?
             .persist_noclobber(&config)
-            .context("creating smsbridge.toml")?;
+            .context("creating smsbridge.yaml")?;
     }
     new_binary
         .persist(&binary)

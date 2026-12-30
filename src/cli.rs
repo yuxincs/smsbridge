@@ -17,7 +17,7 @@ Bridge environment:
     about = "Forward incoming SMS to a JSON webhook. Run without arguments to start the bridge."
 )]
 struct Args {
-    /// Install the Linux systemd units, binary and initial /etc/smsbridge.toml.
+    /// Install the Linux systemd units, binary and initial /etc/smsbridge.yaml.
     ///
     /// Run as root on a systemd host. Installation leaves services stopped or
     /// running as they were. Set DESTDIR to stage an offline systemd image.
@@ -30,10 +30,10 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Read smsbridge.toml from standard input and forward SMS for one modem.
+    /// Read smsbridge.yaml from standard input and forward SMS for one modem.
     #[cfg(target_os = "linux")]
     Run {
-        /// Registered modem name. Omit to use the [standalone] section.
+        /// Registered modem name. Omit to use the standalone mapping.
         name: Option<String>,
     },
     /// Manage registered modems and their systemd services.

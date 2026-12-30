@@ -157,13 +157,14 @@ fn services_read_their_own_section_without_writes_or_secret_output() -> Result<(
     writeln!(
         file,
         r#"
-[devices.office]
-port = "{office}"
-receiver = "private-number"
-webhook_url = "http://127.0.0.1:1/private-webhook"
-[standalone]
-port = "{home}"
-webhook_url = "https://example.invalid/another-webhook"
+devices:
+  office:
+    port: "{office}"
+    receiver: "+12025550101"
+    webhook_url: "http://127.0.0.1:1/private-webhook"
+standalone:
+  port: "{home}"
+  webhook_url: "https://example.invalid/another-webhook"
 "#
     )?;
     for (args, master, tty, warn) in [
@@ -174,7 +175,12 @@ webhook_url = "https://example.invalid/another-webhook"
         cmd.args(args).stdin(File::open(file.path())?);
         let stderr = startup_log(cmd, master, tty)?;
         assert_eq!(stderr.contains("HTTP webhook"), warn);
-        assert!(!stderr.contains("private-") && !stderr.contains("another-webhook"));
+        for secret in ["12025550101", "private-", "another-webhook"] {
+            assert!(
+                !stderr.contains(secret),
+                "service configuration leaked to stderr"
+            );
+        }
     }
     Ok(())
 }
@@ -182,18 +188,34 @@ webhook_url = "https://example.invalid/another-webhook"
 #[cfg(target_os = "linux")]
 #[test]
 fn service_rejects_invalid_or_missing_sections_without_environment_fallback() -> Result<()> {
-    let standalone = "[standalone]\nwebhook_url = 'https://example.invalid/private-token'";
+    let standalone = "standalone:\n  webhook_url: 'https://example.invalid/private-token'";
     assert!(service_error(&["run"], standalone)?.contains("missing port"));
 
-    for data in [
-        standalone,
-        "[devices.office]\nwebhook_url = 'https://example.invalid/private-token'",
-        "[devices.office]\nreceiver = 'private-token'\nwebhook_url = 'https://example.invalid'",
-        "[devices.office]\nport = '/dev/ttyUSB4'\nwebhook_url = 'https://private-token'",
-        "[devices.office]\nwebhook_url = 'private-token' invalid",
-        "[devices.office]\nport = '/dev/ttyUSB4'\nwebhook_url = 42\nreceiver = 'private-token'",
+    let args = &["run", "office"];
+    service_error(args, standalone)?;
+    for entry in [
+        "[private-token]",
+        "webhook_url: 'https://example.invalid/private-token'",
+        "receiver: private-token\n    webhook_url: 'https://example.invalid'",
+        "port: /dev/ttyUSB4\n    webhook_url: 'https://private-token'",
+        "webhook_url: 'private-token' invalid",
+        "port: /dev/ttyUSB4\n    webhook_url: 42\n    receiver: private-token",
+        "port: /dev/ttyUSB4\n    webhook_url: 'https://example.invalid/private-token'\n    receiver: +12025550101",
     ] {
-        service_error(&["run", "office"], data)?;
+        service_error(args, &format!("devices:\n  office:\n    {entry}"))?;
+    }
+
+    let valid = "devices:
+  office:
+    port: /dev/ttyUSB4
+    receiver: private-token
+    webhook_url: 'https://example.invalid'";
+    for extra in [
+        "    receiver: duplicate",
+        "    invalid_setting: 1",
+        "---\ndevices: {}",
+    ] {
+        service_error(args, &format!("{valid}\n{extra}"))?;
     }
     Ok(())
 }

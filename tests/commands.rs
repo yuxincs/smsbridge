@@ -89,7 +89,7 @@ impl Registry {
         struct Config {
             devices: BTreeMap<String, Registration>,
         }
-        let config: Config = toml_edit::de::from_str(str::from_utf8(&bytes)?)
+        let config: Config = yaml_serde::from_slice(&bytes)
             .ok()
             .context("invalid generated configuration")?;
         let mut heading = "config  mode=0600".to_owned();
@@ -127,7 +127,7 @@ impl Runner<'_> {
     }
 
     pub fn config(&self) -> Result<PathBuf> {
-        Ok(self.root()?.join("etc/smsbridge.toml"))
+        Ok(self.root()?.join("etc/smsbridge.yaml"))
     }
 
     pub fn check_output(&self, text: &str) -> Result<()> {

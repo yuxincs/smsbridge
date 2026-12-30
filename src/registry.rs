@@ -1,4 +1,4 @@
-//! One private TOML file for the standalone service and all named modems.
+//! One private YAML file for the standalone service and all named modems.
 use std::{
     collections::{BTreeMap, HashSet},
     fs::File,
@@ -7,20 +7,21 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use toml_edit::{DocumentMut, Item, Table};
+use serde::Deserialize;
+use yaml_edit::{Mapping, ScalarValue, YamlFile};
+use yaml_serde::Value;
 
 use crate::config::{Config, Settings};
 
 pub struct Registry {
-    pub document: DocumentMut,
+    source: String,
     pub devices: BTreeMap<String, Config>,
     pub standalone: Option<Config>,
 }
 
 impl Registry {
-    // Keep the original document so edits preserve comments and optional settings.
-    pub fn parse(text: &str) -> Result<Self> {
-        let document = parse_document(text)?;
+    pub fn parse(source: String) -> Result<Self> {
+        let document = parse_document(&source)?;
         let standalone = document
             .get("standalone")
             .map(|s| section(s, false))
@@ -29,7 +30,8 @@ impl Registry {
         if let Some(entries) = document.get("devices") {
             let mut ports = HashSet::new();
             let mut receivers = HashSet::new();
-            for (name, item) in entries.as_table().context("expected a devices table")? {
+            for (key, item) in entries.as_mapping().context("expected a devices mapping")? {
+                let name = key.as_str().context("device names must be strings")?;
                 check_name(name)?;
                 let config = section(item, true)?;
                 ensure!(ports.insert(config.port.clone()), "duplicate serial port");
@@ -41,37 +43,80 @@ impl Registry {
             }
         }
         Ok(Self {
-            document,
+            source,
             devices,
             standalone,
         })
     }
+
+    // Apply the same edit to the original YAML and its parsed value. Re-reading
+    // the result before saving catches unintended changes to any other setting.
+    pub fn edit_device(&self, name: &str, fields: Option<&[(&str, &str)]>) -> Result<String> {
+        let file: YamlFile = self
+            .source
+            .parse()
+            .map_err(|_| anyhow!("cannot edit smsbridge.yaml"))?;
+        let document = file.ensure_document();
+        let mut expected = parse_document(&self.source)?;
+        let devices = expected
+            .entry("devices".into())
+            .or_insert_with(|| Value::Mapping(Default::default()))
+            .as_mapping_mut()
+            .context("expected a devices mapping")?;
+
+        // Use a block mapping for the first device, even if the file starts
+        // with only comments or the template's empty devices: {} mapping.
+        if devices.is_empty() {
+            document.set("devices", Mapping::new_pending_block());
+        }
+        let editable = document
+            .get_mapping("devices")
+            .context("cannot edit devices")?;
+        if let Some(fields) = fields {
+            let entry = Mapping::new();
+            let mut values = yaml_serde::Mapping::new();
+            for &(key, value) in fields {
+                entry.set(key, ScalarValue::double_quoted(value));
+                values.insert(key.into(), value.into());
+            }
+            editable.set(name, entry);
+            devices.insert(name.into(), Value::Mapping(values));
+        } else {
+            editable.remove(name).context("cannot remove device")?;
+            devices.remove(name);
+        }
+
+        let edited = file.to_string();
+        ensure!(
+            parse_document(&edited)? == expected,
+            "could not safely update smsbridge.yaml"
+        );
+        Ok(edited)
+    }
 }
 
-fn parse_document(text: &str) -> Result<DocumentMut> {
-    // A TOML diagnostic can contain the entire line, including credentials.
-    let doc = text.parse::<DocumentMut>().map_err(|err| {
-        let line = err.span().map_or(1, |span| {
-            1 + text.as_bytes()[..span.start]
-                .iter()
-                .filter(|&&b| b == b'\n')
-                .count()
-        });
-        anyhow!("invalid smsbridge.toml near line {line}")
+fn parse_document(text: &str) -> Result<yaml_serde::Mapping> {
+    // Parser diagnostics can include credentials. Report only the line number.
+    let doc: yaml_serde::Mapping = yaml_serde::from_str(text).map_err(|err| {
+        let line = err.location().map_or(1, |loc| loc.line());
+        anyhow!("invalid smsbridge.yaml near line {line}")
     })?;
     ensure!(
-        doc.iter()
-            .all(|(key, _)| matches!(key, "devices" | "standalone")),
-        "expected only [devices.NAME] or [standalone] sections"
+        doc.keys()
+            .all(|key| matches!(key.as_str(), Some("devices" | "standalone"))),
+        "expected only devices or standalone in smsbridge.yaml"
     );
     Ok(doc)
 }
 
-fn section(item: &Item, named: bool) -> Result<Config> {
-    let table = item.as_table().context("expected a modem table")?;
-    ensure!(table.contains_key("port"), "missing port in smsbridge.toml");
-    let settings: Settings = toml_edit::de::from_document(DocumentMut::from(table.clone()))
-        .map_err(|_| anyhow!("invalid modem settings in smsbridge.toml"))?;
+fn section(item: &Value, named: bool) -> Result<Config> {
+    let fields = item.as_mapping().context("expected a modem mapping")?;
+    ensure!(
+        fields.contains_key("port"),
+        "missing port in smsbridge.yaml"
+    );
+    let settings = Settings::deserialize(item)
+        .map_err(|_| anyhow!("invalid modem settings in smsbridge.yaml"))?;
     if named {
         ensure!(settings.receiver.is_some(), "named devices need a receiver");
     }
@@ -89,7 +134,7 @@ pub fn from_stdin(name: Option<&str>) -> Result<Config> {
     // worker opens a serial port or makes any network requests.
     let input = File::from(rustix::io::dup(io::stdin())?);
     rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
-    let doc = parse_document(&io::read_to_string(input).context("reading smsbridge.toml")?)?;
+    let doc = parse_document(&io::read_to_string(input).context("reading smsbridge.yaml")?)?;
     match name {
         Some(name) => {
             check_name(name)?;
@@ -101,17 +146,10 @@ pub fn from_stdin(name: Option<&str>) -> Result<Config> {
         }
         None => section(
             doc.get("standalone")
-                .context("missing [standalone] section")?,
+                .context("missing standalone mapping")?,
             false,
         ),
     }
-}
-
-pub fn device_table(doc: &mut DocumentMut) -> Result<&mut Table> {
-    doc.entry("devices")
-        .or_insert_with(toml_edit::table)
-        .as_table_mut()
-        .context("expected a devices table")
 }
 
 pub fn valid_value(value: &str) -> bool {

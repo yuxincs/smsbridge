@@ -15,7 +15,7 @@ input_file: tests/testdata/cli-non-linux.input.json
     stdout | ""
     stdout | Options:
     stdout |       --install
-    stdout |           Install the Linux systemd units, binary and initial /etc/smsbridge.toml.
+    stdout |           Install the Linux systemd units, binary and initial /etc/smsbridge.yaml.
     stdout | "          "
     stdout |           Run as root on a systemd host. Installation leaves services stopped or running as they were. Set DESTDIR to stage an offline systemd image.
     stdout | ""

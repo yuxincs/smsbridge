@@ -1,0 +1,17 @@
+# Add modems with "sudo smsbridge device add NAME" or edit this file.
+# Keep it owned by root with mode 0600. Quote phone numbers and labels.
+devices: {}
+# For manual setup, replace the empty devices mapping with your entries.
+# devices:
+#   office:
+#     port: "/dev/serial/by-id/usb-SIMCom_A7670_001-if02-port0"
+#     receiver: "+12025550101"
+#     webhook_url: "https://example.invalid/sms"
+#     baud_rate: 115200
+#     multipart_timeout_secs: 300
+#     health_interval_secs: 300
+
+# The optional smsbridge.service reads this top-level mapping.
+# standalone:
+#   port: "/dev/serial/by-id/usb-SIMCom_A7670_002-if02-port0"
+#   webhook_url: "https://example.invalid/sms"

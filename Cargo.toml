@@ -43,7 +43,8 @@ rpassword = "7"
 rustix = { version = "1", features = ["process", "stdio"] }
 serde = { version = "1", features = ["derive"] }
 tempfile = "3"
-toml_edit = { version = "0.25", features = ["serde"] }
+yaml-edit = { version = "0.3.6", default-features = false }
+yaml_serde = "0.10.7"
 
 [dev-dependencies]
 insta = "1.49"

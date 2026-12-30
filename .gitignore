@@ -3,5 +3,6 @@
 *.sqlite3-*
 .env
 smsbridge.env
+smsbridge.yaml
 *.sqlite3.lock
 /tests/testdata/*.output.snap.new

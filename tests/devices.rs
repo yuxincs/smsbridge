@@ -7,12 +7,12 @@ use std::{
 };
 
 use anyhow::Result;
-use toml_edit::DocumentMut;
+use yaml_serde::Value;
 
 use super::{EXE, install, systemd_image};
 use crate::{TIMEOUT, fixture};
 
-const CONFIG: &str = "etc/smsbridge.toml";
+const CONFIG: &str = "etc/smsbridge.yaml";
 const WEBHOOK: &str = "https://example.invalid/private-webhook?token=private-token&b=2#fragment";
 const FIRST: &str = "+12025550101";
 const SECOND: &str = "+12025550102";
@@ -24,10 +24,10 @@ fn installed_image() -> Result<tempfile::TempDir> {
     Ok(dir)
 }
 
-fn settings(root: &Path) -> Result<DocumentMut> {
+fn settings(root: &Path) -> Result<Value> {
     let path = root.join(CONFIG);
     assert_eq!(path.metadata()?.mode() & 0o7777, 0o600);
-    Ok(fs::read_to_string(path)?.parse()?)
+    Ok(yaml_serde::from_slice(&fs::read(path)?)?)
 }
 
 fn device(root: &Path, args: &[&str]) -> Command {
@@ -80,7 +80,9 @@ fn registration_respects_port_precedence_and_keeps_credentials_intact() -> Resul
     assert!(!root.join("etc/smsbridge.env").exists());
     assert!(!root.join("etc/smsbridge").exists());
     let config = settings(root)?;
-    let devices = config["devices"].as_table().expect("missing devices table");
+    let devices = config["devices"]
+        .as_mapping()
+        .expect("missing devices mapping");
     assert_eq!(devices.len(), 2);
     for (name, port, receiver) in [("east", east_port, FIRST), ("west", west_port, SECOND)] {
         let entry = &devices[name];
@@ -135,7 +137,7 @@ fn rejects_invalid_or_unsafe_configuration_without_writing_or_exposing_secrets()
     };
 
     check(add(root, "east", "/dev/ttyUSB2", FIRST).output()?, true)?;
-    let other = root.join("other.toml");
+    let other = root.join("other.yaml");
     fs::rename(&path, &other)?;
     symlink(&other, &path)?;
     reject()?;
@@ -148,11 +150,13 @@ fn rejects_invalid_or_unsafe_configuration_without_writing_or_exposing_secrets()
     // Both syntax and type errors can include secrets in parser diagnostics.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     for invalid in [
-        format!("[devices.east]\nwebhook_url = '{WEBHOOK}' invalid\n"),
+        format!("devices:\n  east:\n    webhook_url: '{WEBHOOK}' invalid\n"),
         format!(
-            "[devices.east]\nport = '/dev/ttyUSB2'\nreceiver = '{FIRST}'\n\
-             webhook_url = '{WEBHOOK}'\nbaud_rate = 'private-token'\n"
+            "devices:\n  east:\n    port: /dev/ttyUSB2\n    receiver: '{FIRST}'\n    webhook_url: '{WEBHOOK}'\n    baud_rate: 'private-token'\n"
         ),
+        format!("devices:\n  east: {{webhook_url: '{WEBHOOK}'}}\n  east: {{}}\n"),
+        format!("devices: {{}}\ndevices: {{east: {{webhook_url: '{WEBHOOK}'}}}}\n"),
+        format!("devices: {{}}\nunknown_field: '{WEBHOOK}'\n"),
     ] {
         fs::write(&path, &invalid)?;
         reject()?;
@@ -189,17 +193,18 @@ fn edits_preserve_manual_settings_and_comments() -> Result<()> {
     let path = root.join(CONFIG);
     let manual = format!(
         r#"# Standalone modem
-[standalone]
-port = '/dev/ttyUSB5'
-webhook_url = 'https://example.invalid/private-webhook'
+standalone:
+  port: '/dev/ttyUSB5'
+  webhook_url: 'https://example.invalid/private-webhook'
 
-[devices.manual]
-port = '/dev/ttyUSB4'
-receiver = '{FIRST}'
-webhook_url = '{WEBHOOK}'
-baud_rate = 9600
-multipart_timeout_secs = 45
-health_interval_secs = 0 # No heartbeat for this SIM
+devices:
+  manual:
+    port: '/dev/ttyUSB4'
+    receiver: '{FIRST}'
+    webhook_url: '{WEBHOOK}'
+    baud_rate: 9600
+    multipart_timeout_secs: 45
+    health_interval_secs: 0 # No heartbeat for this SIM
 "#
     );
     fs::write(&path, manual)?;
@@ -225,9 +230,34 @@ health_interval_secs = 0 # No heartbeat for this SIM
         assert_eq!(entry["port"].as_str(), Some("/dev/ttyUSB4"));
         assert_eq!(entry["receiver"].as_str(), Some(FIRST));
         assert_eq!(entry["webhook_url"].as_str(), Some(WEBHOOK));
-        assert_eq!(entry["baud_rate"].as_integer(), Some(9600));
-        assert_eq!(entry["multipart_timeout_secs"].as_integer(), Some(45));
-        assert_eq!(entry["health_interval_secs"].as_integer(), Some(0));
+        assert_eq!(entry["baud_rate"].as_u64(), Some(9600));
+        assert_eq!(entry["multipart_timeout_secs"].as_u64(), Some(45));
+        assert_eq!(entry["health_interval_secs"].as_u64(), Some(0));
+    }
+    Ok(())
+}
+
+#[test]
+fn yaml_edits_keep_names_and_receivers_as_strings() -> Result<()> {
+    let image = installed_image()?;
+    let root = image.path();
+    let path = root.join(CONFIG);
+    let comment = "# Set up the modems below";
+    fs::write(&path, format!("{comment}\n"))?;
+    for (name, receiver) in [
+        ("123", "00123"),
+        ("true", "false"),
+        ("north", r#"SIM: "台北" #1 \ test"#),
+    ] {
+        check(add(root, name, "/dev/ttyUSB2", receiver).output()?, true)?;
+        let config = settings(root)?;
+        let entry = &config["devices"][name];
+        assert_eq!(entry["receiver"].as_str(), Some(receiver));
+        assert_eq!(entry["webhook_url"].as_str(), Some(WEBHOOK));
+        read_only(device(root, &["list"]), true)?;
+        check(device(root, &["remove", name]).output()?, true)?;
+        assert!(settings(root)?["devices"].as_mapping().unwrap().is_empty());
+        assert!(fs::read_to_string(&path)?.contains(comment));
     }
     Ok(())
 }

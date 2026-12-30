@@ -6,7 +6,6 @@ use std::{
 };
 
 use anyhow::{Context, Result, ensure};
-use toml_edit::{DocumentMut, Item, Table, value};
 
 use super::{
     BINARY_PATH, CONFIG_PATH, TEMPLATE_PATH, Target, discovery, private_config, regular_file,
@@ -15,7 +14,7 @@ use super::{
 use crate::{
     cli::Device,
     config::{Config, PORT, RECEIVER, WEBHOOK, optional_setting, parse_webhook},
-    registry::{Registry, check_name, check_port, device_table, valid_value},
+    registry::{Registry, check_name, check_port, valid_value},
 };
 
 pub fn run(command: Device) -> Result<()> {
@@ -58,7 +57,7 @@ pub fn run(command: Device) -> Result<()> {
             // Other registrations or a USB reconnect may have happened while
             // the operator was choosing a modem and entering credentials.
             port.verify()?;
-            let mut entries = load_for_add(&path, &name)?;
+            let entries = load_for_add(&path, &name)?;
             let requested = target.resolve(&port.path);
             for (unit, config) in target.assignments(&entries)? {
                 let existing = target.resolve(&config.port);
@@ -71,12 +70,13 @@ pub fn run(command: Device) -> Result<()> {
                     "receiver already assigned to {unit}"
                 );
             }
-            let mut entry = Table::new();
-            entry["port"] = value(port.path);
-            entry["receiver"] = value(receiver);
-            entry["webhook_url"] = value(webhook);
-            device_table(&mut entries.document)?.insert(&name, Item::Table(entry));
-            save(&path, entries.document)?;
+            let fields = [
+                ("port", port.path.as_str()),
+                ("receiver", receiver.as_str()),
+                ("webhook_url", webhook.as_str()),
+            ];
+            let edited = entries.edit_device(&name, Some(&fields))?;
+            save(&path, &edited)?;
 
             let unit = device_unit(&name);
             if let Some(ctl) = target.systemctl {
@@ -92,18 +92,18 @@ pub fn run(command: Device) -> Result<()> {
         Device::Remove { name } => {
             check_name(&name)?;
             lock.lock()?;
-            let mut entries = load(&path)?;
+            let entries = load(&path)?;
             ensure!(
                 entries.devices.contains_key(&name),
                 "device is not registered"
             );
+            let edited = entries.edit_device(&name, None)?;
             if let Some(ctl) = target.systemctl {
                 let unit = device_unit(&name);
                 disable(ctl, &unit)
                     .context("could not disable the service, configuration retained")?;
             }
-            device_table(&mut entries.document)?.remove(&name);
-            save(&path, entries.document)?;
+            save(&path, &edited)?;
             println!("Removed {name}.");
             Ok(())
         }
@@ -126,15 +126,15 @@ fn load_for_add(path: &Path, name: &str) -> Result<Registry> {
 fn load(path: &Path) -> Result<Registry> {
     ensure!(
         private_config(path)?.is_some(),
-        "missing smsbridge.toml, run smsbridge --install first"
+        "missing smsbridge.yaml, run smsbridge --install first"
     );
-    Registry::parse(&fs::read_to_string(path).context("reading smsbridge.toml")?)
+    Registry::parse(fs::read_to_string(path).context("reading smsbridge.yaml")?)
 }
 
-fn save(path: &Path, document: DocumentMut) -> Result<()> {
-    stage(path, document.to_string().as_bytes(), 0o600)?
+fn save(path: &Path, document: &str) -> Result<()> {
+    stage(path, document.as_bytes(), 0o600)?
         .persist(path)
-        .context("updating smsbridge.toml")?;
+        .context("updating smsbridge.yaml")?;
     Ok(())
 }
 
