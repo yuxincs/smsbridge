@@ -1,17 +1,16 @@
 //! Manage a staged systemd image using the real CLI, without touching the host.
 use std::{
     fs,
-    io::{Write, pipe},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
-    process::{Command, Output, Stdio},
-    time::Duration,
+    process::{Command, Output},
 };
 
 use anyhow::Result;
 use toml_edit::DocumentMut;
 
 use super::{EXE, install, systemd_image};
+use crate::{TIMEOUT, fixture};
 
 const CONFIG: &str = "etc/smsbridge.toml";
 const WEBHOOK: &str = "https://example.invalid/private-webhook?token=private-token&b=2#fragment";
@@ -21,7 +20,7 @@ const THIRD: &str = "+12025550103";
 
 fn installed_image() -> Result<tempfile::TempDir> {
     let dir = systemd_image()?;
-    assert!(install(Path::new(EXE), dir.path())?.status.success());
+    assert!(install(EXE, dir.path())?.status.success());
     Ok(dir)
 }
 
@@ -32,14 +31,8 @@ fn settings(root: &Path) -> Result<DocumentMut> {
 }
 
 fn device(root: &Path, args: &[&str]) -> Command {
-    let mut cmd = Command::new(EXE);
-    cmd.env_clear()
-        .env("DESTDIR", root)
-        .arg("device")
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    let mut cmd = fixture::command();
+    cmd.env("DESTDIR", root).arg("device").args(args);
     cmd
 }
 
@@ -61,8 +54,7 @@ fn check(output: Output, success: bool) -> Result<String> {
 
 // Listings and preflight failures must not attempt writes, even temporary ones.
 fn read_only(cmd: Command, success: bool) -> Result<String> {
-    let mut child = storage_audit::spawn(cmd, None)?;
-    check(child.wait(Duration::from_secs(5))?, success)
+    check(storage_audit::spawn(cmd, None)?.wait(TIMEOUT)?, success)
 }
 
 #[test]
@@ -78,13 +70,10 @@ fn registration_respects_port_precedence_and_keeps_credentials_intact() -> Resul
         .output()?;
     check(output, true)?;
     // Exercise a second registration with environment defaults and a piped URL.
-    let (reader, mut writer) = pipe()?;
-    writeln!(writer, "{WEBHOOK}")?;
-    drop(writer);
     let output = device(root, &["add", "east"])
         .env("SMSBRIDGE_SERIAL_PORT", east_port)
         .env("SMSBRIDGE_RECEIVER", FIRST)
-        .stdin(reader)
+        .stdin(fixture::stdin(&format!("{WEBHOOK}\n"))?)
         .output()?;
     check(output, true)?;
 

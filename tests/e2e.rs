@@ -15,7 +15,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
-    process::{Command, ExitCode, Stdio},
+    process::ExitCode,
     time::Duration,
 };
 
@@ -121,16 +121,6 @@ struct Runner<'a> {
     workers: BTreeMap<&'a str, Worker>,
     #[cfg(target_os = "linux")]
     next_index: usize,
-}
-
-fn command(root: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_smsbridge"));
-    cmd.env_clear()
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cmd
 }
 
 fn scenario(name: &str) -> Result<Completion> {

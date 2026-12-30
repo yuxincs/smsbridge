@@ -3,11 +3,11 @@
 mod devices;
 
 use std::{
+    ffi::OsStr,
     fs,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::Path,
-    process::{Command, Output, Stdio},
-    time::Duration,
+    process::{Command, Output},
 };
 
 use anyhow::Result;
@@ -17,7 +17,7 @@ use crate::fixture::systemd_image;
 const EXE: &str = env!("CARGO_BIN_EXE_smsbridge");
 const SECRET: &str = "https://example.invalid/private-webhook";
 
-fn install(executable: &Path, root: &Path) -> Result<Output> {
+fn install(executable: impl AsRef<OsStr>, root: &Path) -> Result<Output> {
     let output = Command::new(executable)
         .arg("--install")
         .env_clear()
@@ -36,14 +36,9 @@ fn refuses_images_without_their_own_systemd_before_writing() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let manager = dir.path().join("usr/lib/systemd/systemd");
     let check = || -> Result<()> {
-        let mut child = super::trace::spawn(None, |cmd| {
-            cmd.arg("--install")
-                .env("DESTDIR", dir.path())
-                .stderr(Stdio::piped());
-        })?;
-        let output = child.wait(Duration::from_secs(5))?;
-        assert!(!output.status.success());
-        assert!(String::from_utf8(output.stderr)?.contains("only systemd is currently supported"));
+        let mut cmd = crate::fixture::command();
+        cmd.arg("--install").env("DESTDIR", dir.path());
+        assert!(crate::rejected(cmd)?.contains("only systemd is currently supported"));
         Ok(())
     };
 
@@ -66,7 +61,7 @@ fn installs_two_units_using_one_private_config_and_preserves_it_on_upgrade() -> 
     let template = root.join("etc/systemd/system/smsbridge@.service");
     let config = root.join("etc/smsbridge.toml");
 
-    let output = install(Path::new(EXE), root)?;
+    let output = install(EXE, root)?;
     assert!(output.status.success(), "{output:?}");
     for (path, mode) in [
         (&binary, 0o755),
@@ -119,7 +114,7 @@ fn installation_ignores_existing_environment_files() -> Result<()> {
     fs::set_permissions(&standalone, fs::Permissions::from_mode(0o600))?;
     fs::write(&device, "invalid assignment")?;
 
-    assert!(install(Path::new(EXE), root)?.status.success());
+    assert!(install(EXE, root)?.status.success());
     assert_eq!(
         fs::read(root.join("etc/smsbridge.toml"))?,
         include_bytes!("../src/install/smsbridge.toml.example")
@@ -141,7 +136,7 @@ fn invalid_configuration_leaves_the_installed_unit_untouched() -> Result<()> {
     fs::write(&config, &settings)?;
     fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
 
-    let output = install(Path::new(EXE), root)?;
+    let output = install(EXE, root)?;
     assert!(!output.status.success());
     assert!(String::from_utf8(output.stderr)?.contains("missing port"));
     assert_eq!(fs::read_to_string(config)?, settings);
@@ -160,18 +155,18 @@ fn rejects_symlinks_and_non_private_configuration_before_installing() -> Result<
     let template = root.join("etc/systemd/system/smsbridge@.service");
     fs::create_dir_all(template.parent().unwrap())?;
     symlink(&other, &template)?;
-    assert!(!install(Path::new(EXE), root)?.status.success());
+    assert!(!install(EXE, root)?.status.success());
     assert_eq!(fs::read_to_string(&other)?, "untouched");
     assert!(!config.exists());
     fs::remove_file(&template)?;
     symlink(&other, &config)?;
-    assert!(!install(Path::new(EXE), root)?.status.success());
+    assert!(!install(EXE, root)?.status.success());
     assert!(config.is_symlink());
     assert_eq!(fs::read_to_string(other)?, "untouched");
     fs::remove_file(&config)?;
     fs::write(&config, SECRET)?;
     fs::set_permissions(&config, fs::Permissions::from_mode(0o644))?;
-    assert!(!install(Path::new(EXE), root)?.status.success());
+    assert!(!install(EXE, root)?.status.success());
     assert_eq!(fs::read_to_string(config)?, SECRET);
     assert!(!root.join("usr/local/bin/smsbridge").exists());
     assert!(!root.join("etc/systemd/system/smsbridge.service").exists());

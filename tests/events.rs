@@ -172,8 +172,9 @@ impl<'a> Runner<'a> {
     pub fn start(&mut self, service: Option<&str>, out: &mut Step<'_>) -> Result<()> {
         let cwd = tempfile::tempdir()?;
         fs::set_permissions(cwd.path(), fs::Permissions::from_mode(0o500))?;
-        let mut cmd = crate::command(cwd.path());
-        cmd.env("TMPDIR", cwd.path())
+        let mut cmd = crate::fixture::command();
+        cmd.current_dir(cwd.path())
+            .env("TMPDIR", cwd.path())
             .env("SMSBRIDGE_DATABASE", cwd.path().join("legacy.sqlite3"));
         let receiver = if let Some(unit) = service {
             // Service names need not match hardware names. Use the saved port.

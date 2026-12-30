@@ -1,14 +1,29 @@
 //! Check startup behavior by launching the real binary.
-#[cfg(target_os = "linux")]
-mod fixture;
+pub mod fixture;
 #[cfg(target_os = "linux")]
 mod install;
-mod trace;
 
-use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt, process::Stdio, time::Duration};
+use std::{ffi::OsStr, io::Read, os::unix::ffi::OsStrExt, process::Command, time::Duration};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serialport::{SerialPort, TTYPort};
+
+use fixture::command;
+
+const TIMEOUT: Duration = Duration::from_secs(5);
+
+// If a bad setting slips through, the daemon retries the port forever.
+fn rejected(cmd: Command) -> Result<String> {
+    let output = storage_audit::spawn(cmd, None)?.wait(TIMEOUT)?;
+    ensure!(!output.status.success(), "expected command to fail");
+    ensure!(output.stdout.is_empty(), "unexpected stdout");
+    let stderr = String::from_utf8(output.stderr)?;
+    ensure!(
+        !stderr.contains("private-token"),
+        "private token leaked to stderr"
+    );
+    Ok(stderr)
+}
 
 #[test]
 fn refuses_unsafe_configuration_before_opening_the_modem() -> Result<()> {
@@ -21,27 +36,19 @@ fn refuses_unsafe_configuration_before_opening_the_modem() -> Result<()> {
         ("SMSBRIDGE_RECEIVER", ""),
         ("SMSBRIDGE_RECEIVER", "   "),
     ] {
-        let stderr = startup_error(key, value)?;
-        assert!(!stderr.contains("private-token"));
+        startup_error(key, value)?;
     }
     Ok(())
 }
 
 #[test]
 fn foreground_requires_an_explicit_serial_port() -> Result<()> {
-    let mut child = trace::spawn(None, |cmd| {
-        cmd.env(
-            "SMSBRIDGE_WEBHOOK_URL",
-            "https://example.invalid/private-token",
-        )
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    })?;
-    let output = child.wait(Duration::from_secs(5))?;
-    assert!(!output.status.success() && output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(stderr.contains("SMSBRIDGE_SERIAL_PORT"));
-    assert!(!stderr.contains("private-token"));
+    let mut cmd = command();
+    cmd.env(
+        "SMSBRIDGE_WEBHOOK_URL",
+        "https://example.invalid/private-token",
+    );
+    assert!(rejected(cmd)?.contains("SMSBRIDGE_SERIAL_PORT"));
     Ok(())
 }
 
@@ -49,7 +56,7 @@ fn foreground_requires_an_explicit_serial_port() -> Result<()> {
 fn rejects_non_utf8_webhook_without_printing_its_value() -> Result<()> {
     let url = OsStr::from_bytes(b"https://private-host.invalid/private-token?key=secret-query\xff");
     let stderr = startup_error("SMSBRIDGE_WEBHOOK_URL", url)?;
-    for secret in ["private-host", "private-token", "secret-query"] {
+    for secret in ["private-host", "secret-query"] {
         assert!(!stderr.contains(secret), "webhook details leaked to stderr");
     }
     assert!(stderr.contains("SMSBRIDGE_WEBHOOK_URL"));
@@ -67,20 +74,14 @@ fn rejects_invalid_receiver_without_printing_it() -> Result<()> {
 
 fn startup_error(key: &str, value: impl AsRef<OsStr>) -> Result<String> {
     let dir = tempfile::tempdir()?;
-    let mut child = trace::spawn(None, |cmd| {
-        cmd.current_dir(dir.path())
-            .env("SMSBRIDGE_WEBHOOK_URL", "http://127.0.0.1:1/private-token")
-            .env("SMSBRIDGE_SERIAL_PORT", dir.path().join("no-such-port"))
-            .env(key, value)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-    })?;
-    // If a bad setting slips through, the daemon retries the port forever.
-    let output = child.wait(Duration::from_secs(5))?;
-    assert!(!output.status.success(), "{key} was accepted");
-    assert!(output.stdout.is_empty(), "unexpected stdout for {key}");
+    let mut cmd = command();
+    cmd.current_dir(dir.path())
+        .env("SMSBRIDGE_WEBHOOK_URL", "http://127.0.0.1:1/private-token")
+        .env("SMSBRIDGE_SERIAL_PORT", dir.path().join("no-such-port"))
+        .env(key, value);
+    let stderr = rejected(cmd).with_context(|| format!("checking {key}"))?;
     assert!(dir.path().read_dir()?.next().is_none());
-    Ok(String::from_utf8(output.stderr)?)
+    Ok(stderr)
 }
 
 #[cfg(target_os = "linux")]
@@ -90,11 +91,10 @@ fn detects_a_denied_write_to_redirected_stderr() -> Result<()> {
     // empty file alone cannot tell us whether the audit is working.
     let log = tempfile::NamedTempFile::new()?;
     let read_only = std::fs::File::open(log.path())?;
-    let mut child = trace::spawn(None, |cmd| {
-        cmd.env("SMSBRIDGE_WEBHOOK_URL", "").stderr(read_only);
-    })?;
-    let error = child
-        .wait(Duration::from_secs(5))
+    let mut cmd = command();
+    cmd.env("SMSBRIDGE_WEBHOOK_URL", "").stderr(read_only);
+    let error = storage_audit::spawn(cmd, None)?
+        .wait(TIMEOUT)
         .expect_err("missed write attempt");
     assert_eq!(
         error.root_cause().to_string(),
@@ -104,32 +104,35 @@ fn detects_a_denied_write_to_redirected_stderr() -> Result<()> {
     Ok(())
 }
 
+// Stop at the first AT command, before the modem has sent any replies.
+fn startup_log(cmd: Command, modem: &mut TTYPort, tty: String) -> Result<String> {
+    modem.set_timeout(TIMEOUT)?;
+    let mut child = storage_audit::spawn(cmd, Some(tty))?;
+    let mut first = [0; 4];
+    let ready = modem.read_exact(&mut first);
+    child.terminate()?;
+    let output = child.wait(TIMEOUT)?;
+    ready?;
+    assert_eq!(&first, b"AT\r\n");
+    Ok(String::from_utf8(output.stderr)?)
+}
+
 #[test]
 fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> {
     for (scheme, expected) in [("http", 1), ("https", 0)] {
         let (mut modem, peer) = TTYPort::pair()?;
-        modem.set_timeout(Duration::from_secs(5))?;
         let tty = peer.name().context("unnamed PTY")?;
-        let mut child = trace::spawn(Some(tty), |cmd| {
-            cmd.env(
+        let mut cmd = command();
+        cmd.env("SMSBRIDGE_SERIAL_PORT", &tty)
+            .env(
                 "SMSBRIDGE_WEBHOOK_URL",
                 format!("{scheme}://127.0.0.1:1/private-path?token=private-query"),
             )
-            .env("SMSBRIDGE_RECEIVER", "+12025550101")
-            .stderr(Stdio::piped());
-            #[cfg(target_os = "macos")]
-            cmd.env("SMSBRIDGE_BAUD_RATE", "0");
-        })?;
+            .env("SMSBRIDGE_RECEIVER", "+12025550101");
+        #[cfg(target_os = "macos")]
+        cmd.env("SMSBRIDGE_BAUD_RATE", "0");
 
-        // The warning must precede the first modem command, even if the modem never replies.
-        let mut command = [0; 4];
-        let ready = modem.read_exact(&mut command);
-        child.terminate()?;
-        let output = child.wait(Duration::from_secs(5))?;
-        ready?;
-        assert_eq!(&command, b"AT\r\n");
-
-        let stderr = String::from_utf8(output.stderr)?;
+        let stderr = startup_log(cmd, &mut modem, tty)?;
         let warnings = stderr
             .lines()
             .filter(|line| line.contains("WARN") && line.contains("HTTP webhook"));
@@ -167,21 +170,9 @@ webhook_url = "https://example.invalid/another-webhook"
         (&["run", "office"][..], &mut first, office, true),
         (&["run"][..], &mut second, home, false),
     ] {
-        master.set_timeout(Duration::from_secs(5))?;
-        let input = File::open(file.path())?;
-        let mut child = trace::spawn(Some(tty), |cmd| {
-            cmd.env_clear()
-                .args(args)
-                .stdin(input)
-                .stderr(Stdio::piped());
-        })?;
-        let mut command = [0; 4];
-        let ready = master.read_exact(&mut command);
-        child.terminate()?;
-        let output = child.wait(Duration::from_secs(5))?;
-        ready?;
-        assert_eq!(&command, b"AT\r\n");
-        let stderr = String::from_utf8(output.stderr)?;
+        let mut cmd = command();
+        cmd.args(args).stdin(File::open(file.path())?);
+        let stderr = startup_log(cmd, master, tty)?;
         assert_eq!(stderr.contains("HTTP webhook"), warn);
         assert!(!stderr.contains("private-") && !stderr.contains("another-webhook"));
     }
@@ -209,22 +200,10 @@ fn service_rejects_invalid_or_missing_sections_without_environment_fallback() ->
 
 #[cfg(target_os = "linux")]
 fn service_error(args: &[&str], data: &str) -> Result<String> {
-    use std::io::{Write, pipe};
-
-    let (reader, mut writer) = pipe()?;
-    writer.write_all(data.as_bytes())?;
-    drop(writer);
-    let mut child = trace::spawn(None, |cmd| {
-        cmd.args(args)
-            .env("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB9")
-            .env("SMSBRIDGE_WEBHOOK_URL", "https://example.invalid")
-            .stdin(reader)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-    })?;
-    let output = child.wait(Duration::from_secs(5))?;
-    assert!(!output.status.success() && output.stdout.is_empty());
-    let stderr = String::from_utf8(output.stderr)?;
-    assert!(!stderr.contains("private-token"));
-    Ok(stderr)
+    let mut cmd = command();
+    cmd.args(args)
+        .env("SMSBRIDGE_SERIAL_PORT", "/dev/ttyUSB9")
+        .env("SMSBRIDGE_WEBHOOK_URL", "https://example.invalid")
+        .stdin(fixture::stdin(data)?);
+    rejected(cmd)
 }

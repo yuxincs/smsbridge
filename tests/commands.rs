@@ -1,7 +1,6 @@
 //! Run real CLI commands in a staged image or an isolated Linux namespace.
 use std::{
     collections::BTreeMap,
-    io::{Write, pipe},
     path::{Path, PathBuf},
     process::Command,
 };
@@ -160,9 +159,7 @@ impl Runner<'_> {
             // Public instance names may double as receiver labels.
             self.registry.public_names.push(name.to_owned());
             if mode != Mode::Tty {
-                let (reader, mut writer) = pipe()?;
-                writeln!(writer, "{}", self.hook.url)?;
-                cmd.stdin(reader);
+                cmd.stdin(crate::fixture::stdin(&format!("{}\n", self.hook.url))?);
             }
         }
 
@@ -205,7 +202,8 @@ impl Runner<'_> {
             self.staged = Some(crate::fixture::systemd_image()?);
         }
         let root = self.root()?;
-        let mut cmd = crate::command(root);
+        let mut cmd = crate::fixture::command();
+        cmd.current_dir(root);
         if self.usb.is_none() {
             cmd.env("DESTDIR", root);
         }
