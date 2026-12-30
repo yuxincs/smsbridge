@@ -8,16 +8,11 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 #[cfg(target_os = "linux")]
-use crate::{
-    Event::*,
-    terminal::{self, Terminal},
-};
+use crate::terminal::{self, Terminal};
 use crate::{
     Runner, TIMEOUT,
     transcript::{self, Step},
 };
-#[cfg(target_os = "linux")]
-use rustix::event::{PollFd, PollFlags};
 #[cfg(target_os = "linux")]
 use std::fs;
 
@@ -28,6 +23,12 @@ pub enum Mode {
     Cli,
     Admin,
     Tty,
+}
+
+#[cfg(target_os = "linux")]
+pub struct Prompt {
+    tty: Terminal,
+    choice: bool,
 }
 
 #[derive(PartialEq, serde::Deserialize)]
@@ -179,7 +180,7 @@ impl Runner<'_> {
             #[cfg(target_os = "linux")]
             Mode::Tty => {
                 ensure!(add.is_some(), "only device add can use a terminal");
-                return self.dialogue(Terminal::spawn(cmd)?, out);
+                return self.read_prompt(Terminal::spawn(cmd)?, out);
             }
             #[cfg(not(target_os = "linux"))]
             _ => anyhow::bail!("device management requires Linux"),
@@ -234,68 +235,38 @@ impl Runner<'_> {
     }
 
     #[cfg(target_os = "linux")]
-    fn dialogue(&mut self, mut tty: Terminal, out: &mut Step<'_>) -> Result<()> {
-        loop {
-            // Service only probes actually initiated by the CLI. A command may
-            // instead prompt immediately, exit early or skip an occupied port.
-            let mut ports: Vec<_> = self.modems.iter_mut().collect();
-            ports.sort_by_key(|(_, modem)| modem.index);
-            let screen = tty.read(|streams, deadline| {
-                let mut fds: Vec<_> = ports
-                    .iter()
-                    .map(|(_, m)| PollFd::from_borrowed_fd(m.probe_fd(), PollFlags::IN))
-                    .collect();
-                fds.extend(streams);
-                terminal::wait(&mut fds, deadline)?;
-                if let Some(index) = fds[..ports.len()]
-                    .iter()
-                    .position(|fd| !fd.revents().is_empty())
-                {
-                    ensure!(
-                        fds[index].revents().contains(PollFlags::IN),
-                        "modem probe failed"
-                    );
-                    let (name, modem) = &mut ports[index];
-                    let mut traffic = out.block();
-                    modem.probe(&mut traffic)?;
-                    out.nested(format!("probe [{name}]"), traffic);
-                }
-                Ok(())
-            })?;
-            let stderr = &screen.stderr;
-            if out.lines.is_empty() && stderr.lines().any(|s| s == "Checking USB modems…") {
-                out.lines.push("probes  (none)".into());
-            }
-            self.streams(out, &screen.stdout, stderr)?;
-            if let Some(code) = screen.exit_code {
-                return self.exited(out, code, false);
-            }
-            let input = loop {
-                let next = self
-                    .pending
-                    .split_off_first()
-                    .context("script ended at a CLI prompt")?;
-                out.finish(&mut self.steps);
-                match next {
-                    Input(text) => break text.as_str(),
-                    Connect(name) => self.connect(name, out)?,
-                    Disconnect(name) => self.disconnect(name, out)?,
-                    _ => anyhow::bail!("expected CLI input"),
-                }
-            };
-            let choice = stderr
-                .lines()
-                .last()
-                .unwrap_or_default()
-                .starts_with("Choose a modem [");
-            let (line, shown) = match input {
-                "$WEBHOOK_URL" => (self.hook.url.as_str(), HIDDEN),
-                _ if choice => (input, input),
-                _ => (input, self.registry.redact(input)),
-            };
-            out.title = format!("input  {}", transcript::quoted(shown));
-            tty.input(line)?;
+    fn read_prompt(&mut self, mut tty: Terminal, out: &mut Step<'_>) -> Result<()> {
+        let screen = tty.read(&mut self.modems, out)?;
+        let stderr = &screen.stderr;
+        if out.lines.is_empty() && stderr.lines().any(|s| s == "Checking USB modems…") {
+            out.lines.push("probes  (none)".into());
         }
+        self.streams(out, &screen.stdout, stderr)?;
+        if let Some(code) = screen.exit_code {
+            return self.exited(out, code, false);
+        }
+        let choice = stderr
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Choose a modem ["));
+        self.prompt = Some(Prompt { tty, choice });
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn input(&mut self, input: &str, out: &mut Step<'_>) -> Result<()> {
+        let Prompt { mut tty, choice } = self
+            .prompt
+            .take()
+            .context("no CLI prompt waiting for input")?;
+        let (line, shown) = match input {
+            "$WEBHOOK_URL" => (self.hook.url.as_str(), HIDDEN),
+            _ if choice => (input, input),
+            _ => (input, self.registry.redact(input)),
+        };
+        out.title = format!("input  {}", transcript::quoted(shown));
+        tty.input(line)?;
+        self.read_prompt(tty, out)
     }
 
     fn streams(&self, out: &mut Step<'_>, stdout: &str, stderr: &str) -> Result<()> {

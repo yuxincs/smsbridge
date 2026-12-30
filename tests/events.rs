@@ -1,4 +1,4 @@
-//! Execute the script in order. A CLI prompt can consume further events.
+//! Execute and record every script event in order, including CLI replies.
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -29,8 +29,8 @@ pub fn run(mut script: Script, usb: Option<&Path>) -> Result<String> {
     script.prepare()?;
     let mut runner = Runner {
         script: &script,
-        pending: &script.events,
-        steps: Vec::new(),
+        #[cfg(target_os = "linux")]
+        prompt: None,
         staged: None,
         usb,
         registry: Default::default(),
@@ -43,19 +43,23 @@ pub fn run(mut script: Script, usb: Option<&Path>) -> Result<String> {
     };
 
     let pdus = transcript::pdu_labels(&script.events);
-    let mut out = Step::new(&pdus);
-    while let Some(event) = runner.pending.split_off_first() {
+    let mut steps = Vec::new();
+    for event in &script.events {
+        let mut out = Step::new(&pdus);
         runner
             .step(event, &mut out)
-            .with_context(|| format!("event {}", runner.steps.len() + 1))?;
-        out.finish(&mut runner.steps);
+            .with_context(|| format!("event {}", steps.len() + 1))?;
+        out.finish(&mut steps);
     }
+    #[cfg(target_os = "linux")]
+    ensure!(runner.prompt.is_none(), "script ended at a CLI prompt");
     for (name, modem) in &mut runner.modems {
         if modem.has_deliveries() {
+            let mut out = Step::new(&pdus);
             modem
                 .drain(out.device("delete", name))
                 .with_context(|| format!("final verification on {name}"))?;
-            out.finish(&mut runner.steps);
+            out.finish(&mut steps);
         }
         if !runner.workers.contains_key(name) {
             modem.quiet()?;
@@ -65,16 +69,21 @@ pub fn run(mut script: Script, usb: Option<&Path>) -> Result<String> {
         runner.stop(name)?;
     }
     runner.hook.quiet()?;
-    Ok(runner.steps.join("\n\n"))
+    Ok(steps.join("\n\n"))
 }
 
 impl<'a> Runner<'a> {
     fn step(&mut self, event: &'a Event, out: &mut Step<'_>) -> Result<()> {
         let name = self.selected;
-
         match event {
             Connect(name) => self.connect(name, out)?,
             Disconnect(name) => self.disconnect(name, out)?,
+            #[cfg(target_os = "linux")]
+            Input(text) => self.input(text, out)?,
+            #[cfg(not(target_os = "linux"))]
+            Input(_text) => bail!("no CLI prompt waiting for input"),
+            #[cfg(target_os = "linux")]
+            _ if self.prompt.is_some() => bail!("expected CLI input"),
             Device(name) => {
                 ensure!(
                     self.modems.contains_key(name.as_str())
@@ -95,7 +104,6 @@ impl<'a> Runner<'a> {
                     transcript::word(unit)
                 );
             }
-            Input(_text) => bail!("no CLI prompt waiting for input"),
             Start => self.start(None, out.device("start", name))?,
             Stop => {
                 let code = self.stop(name)?;

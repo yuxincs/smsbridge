@@ -36,10 +36,9 @@ impl<'a> Step<'a> {
         }
     }
 
-    pub fn finish(&mut self, steps: &mut Vec<String>) {
+    pub fn finish(self, steps: &mut Vec<String>) {
         let mut text = format!("{:02}. {}", steps.len() + 1, self.title);
-        self.title.clear();
-        for line in self.lines.drain(..) {
+        for line in self.lines {
             text.push_str("\n    ");
             text.push_str(&line);
         }

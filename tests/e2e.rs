@@ -109,8 +109,8 @@ enum Event {
 
 struct Runner<'a> {
     script: &'a Script,
-    pending: &'a [Event],
-    steps: Vec<String>,
+    #[cfg(target_os = "linux")]
+    prompt: Option<commands::Prompt>,
     staged: Option<tempfile::TempDir>,
     usb: Option<&'a Path>,
     registry: Registry,

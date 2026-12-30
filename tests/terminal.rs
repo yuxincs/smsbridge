@@ -1,5 +1,6 @@
 //! Run an interactive management command with its own controlling terminal.
 use std::{
+    collections::BTreeMap,
     os::{
         fd::{AsFd, OwnedFd},
         unix::process::CommandExt,
@@ -18,7 +19,7 @@ use rustix::{
     termios::{self, OptionalActions},
 };
 
-use crate::TIMEOUT;
+use crate::{TIMEOUT, device::Modem, transcript::Step};
 
 // Management commands which write to the disposable image run outside the
 // storage audit. Bound their execution just like the interactive ones.
@@ -81,17 +82,21 @@ impl Terminal {
         Ok(terminal)
     }
 
-    // The caller can service other descriptors while the CLI is waiting for I/O.
+    // Poll the CLI and the connected modems together. Only answer probes
+    // that the real discovery command initiates.
     pub fn read(
         &mut self,
-        mut on_wait: impl FnMut(Vec<PollFd<'_>>, Instant) -> Result<()>,
+        modems: &mut BTreeMap<&str, Modem>,
+        out: &mut Step<'_>,
     ) -> Result<Screen> {
+        let mut ports: Vec<_> = modems.iter_mut().collect();
+        ports.sort_by_key(|(_, modem)| modem.index);
         let deadline = Instant::now() + TIMEOUT;
         let pipe = self.child.stdout.as_ref().unwrap();
         let mut stdout = Vec::new();
         let mut stderr = Vec::new();
         let exit_code = loop {
-            let mut fds = Vec::with_capacity(2);
+            let mut fds = Vec::with_capacity(2 + ports.len());
             if drain(&self.master, &mut stderr, deadline)? {
                 fds.push(PollFd::new(&self.master, PollFlags::IN));
             }
@@ -111,7 +116,24 @@ impl Terminal {
                         .context("command killed by signal")?,
                 );
             }
-            on_wait(fds, deadline)?;
+            let streams = fds.len();
+            fds.extend(
+                ports
+                    .iter()
+                    .map(|(_, m)| PollFd::from_borrowed_fd(m.probe_fd(), PollFlags::IN)),
+            );
+            wait(&mut fds, deadline)?;
+            if let Some((index, fd)) = fds[streams..]
+                .iter()
+                .enumerate()
+                .find(|(_, fd)| !fd.revents().is_empty())
+            {
+                ensure!(fd.revents().contains(PollFlags::IN), "modem probe failed");
+                let (name, modem) = &mut ports[index];
+                let mut traffic = out.block();
+                modem.probe(&mut traffic)?;
+                out.nested(format!("probe [{name}]"), traffic);
+            }
         };
         Ok(Screen {
             stdout: String::from_utf8(stdout)?,
@@ -149,7 +171,7 @@ impl Drop for Terminal {
     }
 }
 
-pub fn wait(fds: &mut [PollFd<'_>], deadline: Instant) -> Result<()> {
+fn wait(fds: &mut [PollFd<'_>], deadline: Instant) -> Result<()> {
     loop {
         let left = deadline
             .checked_duration_since(Instant::now())

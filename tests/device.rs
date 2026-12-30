@@ -180,7 +180,7 @@ impl Modem {
         Ok(())
     }
 
-    fn command(&mut self, out: &mut Step<'_>) -> Result<String> {
+    fn command(&mut self, out: &mut Step<'_>) -> Result<&str> {
         self.check_reply()?;
         let mut line = String::new();
         self.master
@@ -190,8 +190,8 @@ impl Modem {
             .strip_suffix("\r\n")
             .context("incomplete modem command")?;
         out.command(command);
-        self.pending = Some(command.to_owned());
-        Ok(command.to_owned())
+        line.truncate(command.len());
+        Ok(self.pending.insert(line))
     }
 
     pub fn expect_command(&mut self, expected: &str, out: &mut Step<'_>) -> Result<()> {
