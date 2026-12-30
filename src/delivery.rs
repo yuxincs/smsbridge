@@ -26,10 +26,6 @@ fn post(client: &Client, url: &Url, body: String, key: Option<&str>) -> Result<(
     Ok(())
 }
 
-fn retry_seconds(attempts: u32) -> u64 {
-    (5_u64 << attempts.min(6)).min(300)
-}
-
 pub fn run(config: &Config, queue: &Queue, stop: &AtomicBool, ready: &AtomicBool) -> Result<()> {
     let client = Client::builder()
         .redirect(Policy::none())
@@ -42,16 +38,15 @@ pub fn run(config: &Config, queue: &Queue, stop: &AtomicBool, ready: &AtomicBool
     let mut heartbeat = Instant::now();
 
     while !stop.load(Ordering::Relaxed) {
-        if let Some(item) = queue.next(Instant::now())? {
+        if let Some(item) = queue.next() {
             match post(&client, &config.webhook, item.body.clone(), Some(&item.key)) {
                 Ok(()) => {
                     queue.delivered(item);
                     info!("SMS delivered");
                 }
                 Err(error) => {
-                    let delay = retry_seconds(item.attempts);
-                    queue.retry(item, Instant::now() + Duration::from_secs(delay));
-                    warn!("SMS delivery failed ({error}), retrying in {delay}s");
+                    let delay = queue.retry(item);
+                    warn!("SMS delivery failed ({error}), retrying in {delay:?}");
                 }
             }
             continue;

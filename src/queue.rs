@@ -1,6 +1,6 @@
 //! Volatile work queue. Until a webhook succeeds, the modem keeps the originals.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{
         Condvar, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -11,10 +11,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 
-use crate::{
-    modem::{Action, Inbox, Slot},
-    sms::{self, Segment},
-};
+use crate::sms::{self, Group, Segment};
+
+pub type Slot = (&'static str, u32);
+
+pub enum Action {
+    Retain,
+    Delete,
+}
 
 type Fingerprint = [u8; 32];
 
@@ -25,22 +29,14 @@ const MAX_PENDING: usize = 2048;
 pub struct Delivery {
     pub body: String,
     pub key: String,
-    pub attempts: u32,
+    retry_delay: Duration,
     due: Instant,
     sources: Vec<Fingerprint>,
 }
 
-#[derive(Hash, Eq, PartialEq)]
-struct Group {
-    sender: String,
-    reference: u16,
-    wide: bool,
-    total: u8,
-}
-
 struct Batch {
     first_seen: Instant,
-    parts: Vec<Segment>,
+    parts: BTreeMap<u8, Segment>,
     sources: Vec<Fingerprint>,
 }
 
@@ -48,12 +44,12 @@ impl Batch {
     fn new(now: Instant) -> Self {
         Self {
             first_seen: now,
-            parts: Vec::new(),
+            parts: BTreeMap::new(),
             sources: Vec::new(),
         }
     }
 
-    fn delivery(mut self, now: Instant, receiver: Option<&str>) -> Result<Delivery> {
+    fn delivery(mut self, group: &Group, now: Instant, receiver: Option<&str>) -> Delivery {
         // A restart may change the scan order or even the storage indexes.
         // Use the same key whenever the same set of raw PDUs is replayed.
         self.sources.sort_unstable();
@@ -68,13 +64,13 @@ impl Batch {
         for digest in &self.sources {
             hash.update(digest);
         }
-        Ok(Delivery {
-            body: sms::payload(&self.parts, receiver)?.to_string(),
+        Delivery {
+            body: group.payload(&self.parts, receiver).to_string(),
             key: format!("{:x}", hash.finalize()),
-            attempts: 0,
+            retry_delay: Duration::from_secs(5),
             due: now,
             sources: self.sources,
-        })
+        }
     }
 }
 
@@ -94,7 +90,8 @@ impl State {
         let digest: Fingerprint = Sha256::digest(pdu.to_ascii_uppercase().as_bytes()).into();
         // Only the same PDU in the same slot is eligible for a delayed delete.
         // The modem has just re-read it. Never trust the slot number alone.
-        if self.slots.get(&slot) == Some(&digest) && !self.pending.contains(&digest) {
+        let pending = self.pending.contains(&digest);
+        if !pending && self.slots.get(&slot) == Some(&digest) {
             return Ok(Action::Delete);
         }
 
@@ -102,59 +99,39 @@ impl State {
             self.slots.contains_key(&slot) || self.slots.len() < MAX_PENDING,
             "too many occupied modem slots"
         );
-        if !self.pending.contains(&digest) {
+        if !pending {
             ensure!(self.pending.len() < MAX_PENDING, "SMS queue full");
-            let part = sms::decode(pdu).context("decode incoming PDU")?;
-            self.stage(part, digest, now)?;
+            let (group, part) = sms::decode(pdu).context("decode incoming PDU")?;
+            self.stage(group, part, digest, now);
             self.pending.insert(digest);
         }
         self.slots.insert(slot, digest);
         Ok(Action::Retain)
     }
 
-    fn stage(&mut self, part: Segment, digest: Fingerprint, now: Instant) -> Result<()> {
-        let Some(c) = part.concat else {
-            let single = Batch {
-                first_seen: now,
-                parts: vec![part],
-                sources: vec![digest],
-            };
-            self.outbox
-                .push_back(single.delivery(now, self.receiver.as_deref())?);
-            return Ok(());
-        };
-        let group = Group {
-            sender: part.sender.clone(),
-            reference: c.reference,
-            wide: c.ref_16bit,
-            total: c.total,
-        };
+    fn stage(&mut self, group: Group, part: Segment, digest: Fingerprint, now: Instant) {
         let mut batch = self
             .groups
             .remove(&group)
             .unwrap_or_else(|| Batch::new(now));
-        if let Some(old) = batch.parts.iter().find(|p| p.concat == Some(c)) {
-            if old.same_data(&part) {
-                // Duplicate segment with a different timestamp. Confirm both
-                // originals once, without extending the assembly timeout.
-                batch.sources.push(digest);
-                self.groups.insert(group, batch);
-                return Ok(());
-            }
+        if let Some(old) = batch.parts.get(&part.seq)
+            && !old.same_data(&part)
+        {
             log::warn!("multipart reference reused, forwarding earlier available parts");
             self.outbox
-                .push_back(batch.delivery(now, self.receiver.as_deref())?);
+                .push_back(batch.delivery(&group, now, self.receiver.as_deref()));
             batch = Batch::new(now);
         }
-        batch.parts.push(part);
+        // Preserve the first timestamp for duplicate parts, but confirm every
+        // original PDU after the webhook succeeds.
+        batch.parts.entry(part.seq).or_insert(part);
         batch.sources.push(digest);
-        if batch.parts.len() == usize::from(c.total) {
+        if batch.parts.len() == usize::from(group.total) {
             self.outbox
-                .push_back(batch.delivery(now, self.receiver.as_deref())?);
+                .push_back(batch.delivery(&group, now, self.receiver.as_deref()));
         } else {
             self.groups.insert(group, batch);
         }
-        Ok(())
     }
 }
 
@@ -162,30 +139,6 @@ pub struct Queue {
     state: Mutex<State>,
     changed: Condvar,
     timeout: Duration,
-}
-
-impl Inbox for Queue {
-    fn ingest(&self, slot: Slot, pdu: &str) -> Result<Action> {
-        let action = self
-            .state
-            .lock()
-            .unwrap()
-            .ingest(slot, pdu, Instant::now())?;
-        self.wake();
-        Ok(action)
-    }
-
-    fn take_confirmed(&self) -> Vec<Slot> {
-        std::mem::take(&mut self.state.lock().unwrap().verify)
-    }
-
-    fn deleted(&self, slot: Slot) {
-        let mut state = self.state.lock().unwrap();
-        state.slots.remove(&slot);
-        // A periodic scan may have verified and deleted the message before
-        // the modem loop had to consume its explicit verification request.
-        state.verify.retain(|&candidate| candidate != slot);
-    }
 }
 
 impl Queue {
@@ -198,6 +151,29 @@ impl Queue {
             changed: Condvar::new(),
             timeout,
         }
+    }
+
+    /// Only a fresh read of the exact PDU confirmed by the webhook may be deleted.
+    pub fn ingest(&self, slot: Slot, pdu: &str) -> Result<Action> {
+        let action = self
+            .state
+            .lock()
+            .unwrap()
+            .ingest(slot, pdu, Instant::now())?;
+        self.wake();
+        Ok(action)
+    }
+
+    pub fn take_confirmed(&self) -> Vec<Slot> {
+        std::mem::take(&mut self.state.lock().unwrap().verify)
+    }
+
+    pub fn deleted(&self, slot: Slot) {
+        let mut state = self.state.lock().unwrap();
+        state.slots.remove(&slot);
+        // A periodic scan may have verified and deleted the message before
+        // the modem loop had to consume its explicit verification request.
+        state.verify.retain(|&candidate| candidate != slot);
     }
 
     pub fn wake(&self) {
@@ -215,47 +191,39 @@ impl Queue {
             .unwrap();
     }
 
-    pub fn next(&self, now: Instant) -> Result<Option<Delivery>> {
-        let mut state = self.state.lock().unwrap();
-        let State {
-            groups,
-            outbox,
-            receiver,
-            ..
-        } = &mut *state;
-        for (_, batch) in
-            groups.extract_if(|_, batch| now.duration_since(batch.first_seen) >= self.timeout)
+    pub fn next(&self) -> Option<Delivery> {
+        let now = Instant::now();
+        let state = &mut *self.state.lock().unwrap();
+        for (group, batch) in state
+            .groups
+            .extract_if(|_, batch| now.duration_since(batch.first_seen) >= self.timeout)
         {
             log::warn!("multipart SMS timed out, forwarding available parts");
-            outbox.push_back(batch.delivery(now, receiver.as_deref())?);
+            state
+                .outbox
+                .push_back(batch.delivery(&group, now, state.receiver.as_deref()));
         }
-        Ok(outbox
-            .iter()
-            .position(|d| d.due <= now)
-            .and_then(|i| outbox.remove(i)))
+        let i = state.outbox.iter().position(|d| d.due <= now)?;
+        state.outbox.remove(i)
     }
 
     pub fn delivered(&self, item: Delivery) {
-        let mut state = self.state.lock().unwrap();
-        let State {
-            slots,
-            pending,
-            verify,
-            ..
-        } = &mut *state;
+        let state = &mut *self.state.lock().unwrap();
         for digest in &item.sources {
-            pending.remove(digest);
+            state.pending.remove(digest);
         }
-        for (&slot, digest) in slots.iter() {
+        for (&slot, digest) in &state.slots {
             if item.sources.binary_search(digest).is_ok() {
-                verify.push(slot);
+                state.verify.push(slot);
             }
         }
     }
 
-    pub fn retry(&self, mut item: Delivery, due: Instant) {
-        item.attempts = item.attempts.saturating_add(1);
-        item.due = due;
+    pub fn retry(&self, mut item: Delivery) -> Duration {
+        let delay = item.retry_delay;
+        item.due = Instant::now() + delay;
+        item.retry_delay = (delay * 2).min(Duration::from_secs(300));
         self.state.lock().unwrap().outbox.push_back(item);
+        delay
     }
 }

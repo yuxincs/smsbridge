@@ -3,7 +3,7 @@
 
 use std::{
     collections::VecDeque,
-    io::{self, BufRead, BufReader, Read, Write},
+    io::{self, BufRead, BufReader, Write},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::{Duration, Instant},
@@ -15,27 +15,12 @@ use serial_codec::urc::{
     CpmsStatus, CpmsSupport, MessageHeader, MessageIndication, MessageStatus, SmsMode,
 };
 
+use crate::queue::{Action, Queue, Slot};
+
 const POLL: Duration = Duration::from_millis(200);
 const SCAN_INTERVAL: Duration = Duration::from_secs(60);
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_LINE: usize = 1024;
-
-pub type Slot = (&'static str, u32);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Action {
-    Retain,
-    Delete,
-}
-
-pub trait Inbox {
-    /// Only return Delete for a confirmed delivery of this exact PDU.
-    fn ingest(&self, slot: Slot, pdu: &str) -> Result<Action>;
-    /// These slots need a fresh read. A slot number alone cannot authorize deletion.
-    fn take_confirmed(&self) -> Vec<Slot>;
-    /// The modem acknowledged the deletion.
-    fn deleted(&self, slot: Slot);
-}
 
 // Only these A7670 message stores may be interpolated into an AT command.
 fn storage(name: &str) -> Option<&'static str> {
@@ -54,36 +39,24 @@ pub fn probe(port: &str) -> Result<bool> {
         urc::{CnmiSupport, Cpin},
     };
 
-    let serial = serialport::new(port, 115200)
-        .exclusive(true)
-        .timeout(POLL)
-        .open()?;
     let stop = AtomicBool::new(false);
-    let mut modem = Modem::new(serial, &stop);
-    let mut query = |cmd: &str| modem.command_with_timeout(cmd, Duration::from_secs(1));
-    if query("AT")?.is_none() {
+    let mut modem = Modem::open(
+        port,
+        crate::config::DEFAULT_BAUD,
+        &stop,
+        Duration::from_secs(1),
+    )?;
+    if modem.command("AT")?.is_none() || modem.query("AT+CPIN?", Cpin::parse)? != Some(Cpin::Ready)
+    {
         return Ok(false);
     }
-    let pin = query("AT+CPIN?")?
-        .iter()
-        .flatten()
-        .find_map(|s| Cpin::parse(s));
-    if pin != Some(Cpin::Ready) {
-        return Ok(false);
-    }
-    let formats = query("AT+CMGF=?")?
-        .iter()
-        .flatten()
-        .find_map(|s| parse_values(strip_prefix(s, "+CMGF")?));
+    let formats = modem.query("AT+CMGF=?", |s| parse_values(strip_prefix(s, "+CMGF")?))?;
     if !formats.is_some_and(|modes| modes.contains(&0)) {
         return Ok(false);
     }
 
     // Received messages must be readable in the incoming store.
-    let stores = query("AT+CPMS=?")?
-        .iter()
-        .flatten()
-        .find_map(|s| CpmsSupport::parse(s));
+    let stores = modem.query("AT+CPMS=?", CpmsSupport::parse)?;
     if !stores.is_some_and(|s| {
         s.mem1
             .iter()
@@ -93,10 +66,7 @@ pub fn probe(port: &str) -> Result<bool> {
     }
 
     // Match AT+CNMI=2,1,0,0,0 used by listen().
-    let notifications = query("AT+CNMI=?")?
-        .iter()
-        .flatten()
-        .find_map(|s| CnmiSupport::parse(s));
+    let notifications = modem.query("AT+CNMI=?", CnmiSupport::parse)?;
     Ok(notifications.is_some_and(|n| {
         n.mode.contains(&2)
             && n.mt.contains(&1)
@@ -106,16 +76,13 @@ pub fn probe(port: &str) -> Result<bool> {
     }))
 }
 
-pub fn run(port: &str, baud: u32, stop: &AtomicBool, ready: &AtomicBool, inbox: &impl Inbox) {
+pub fn run(port: &str, baud: u32, stop: &AtomicBool, ready: &AtomicBool, inbox: &Queue) {
     let mut delay = Duration::from_secs(1);
     ready.store(false, Ordering::Relaxed);
     while !stop.load(Ordering::Relaxed) {
         let start = Instant::now();
-        let result = serialport::new(port, baud)
-            .timeout(POLL)
-            .open()
-            .context("opening serial port")
-            .and_then(|serial| Modem::new(serial, stop).listen(ready, inbox));
+        let result = Modem::open(port, baud, stop, COMMAND_TIMEOUT)
+            .and_then(|mut modem| modem.listen(ready, inbox));
         ready.store(false, Ordering::Relaxed);
         if stop.load(Ordering::Relaxed) {
             break;
@@ -134,26 +101,32 @@ pub fn run(port: &str, baud: u32, stop: &AtomicBool, ready: &AtomicBool, inbox: 
     }
 }
 
-struct Modem<'a, T> {
-    serial: BufReader<T>,
+struct Modem<'a> {
+    serial: BufReader<Box<dyn serialport::SerialPort>>,
+    timeout: Duration,
     partial: Vec<u8>,
     pending: VecDeque<Slot>,
     selected: Option<&'static str>,
     stop: &'a AtomicBool,
 }
 
-impl<'a, T: Read + Write> Modem<'a, T> {
-    fn new(serial: T, stop: &'a AtomicBool) -> Self {
-        Self {
+impl<'a> Modem<'a> {
+    fn open(port: &str, baud: u32, stop: &'a AtomicBool, timeout: Duration) -> Result<Self> {
+        let serial = serialport::new(port, baud).timeout(POLL);
+        #[cfg(unix)]
+        let serial = serial.exclusive(true);
+        let serial = serial.open().context("opening serial port")?;
+        Ok(Self {
             serial: BufReader::new(serial),
+            timeout,
             partial: Vec::new(),
             pending: VecDeque::new(),
             selected: None,
             stop,
-        }
+        })
     }
 
-    fn listen(&mut self, ready: &AtomicBool, inbox: &impl Inbox) -> Result<()> {
+    fn listen(&mut self, ready: &AtomicBool, inbox: &Queue) -> Result<()> {
         for cmd in ["AT", "AT+CMGF=0", "AT+CSCS=\"IRA\"", "AT+CNMI=2,1,0,0,0"] {
             self.required(cmd)?;
         }
@@ -213,12 +186,8 @@ impl<'a, T: Read + Write> Modem<'a, T> {
                 return Ok((entry.used > 0).then_some(mem));
             }
         }
-        let Some(lines) = self.command("AT+CPMS=?")? else {
-            return Ok(None);
-        };
-        Ok(lines
-            .iter()
-            .find_map(|s| CpmsSupport::parse(s))
+        Ok(self
+            .query("AT+CPMS=?", CpmsSupport::parse)?
             .and_then(|support| {
                 support
                     .mem1
@@ -228,7 +197,7 @@ impl<'a, T: Read + Write> Modem<'a, T> {
             }))
     }
 
-    fn next_slot(&mut self, inbox: &impl Inbox) -> Option<Slot> {
+    fn next_slot(&mut self, inbox: &Queue) -> Option<Slot> {
         // Check confirmations even when idle. Prioritize freeing up storage,
         // but always use the same CMGR path as a new notification.
         for slot in inbox.take_confirmed().into_iter().rev() {
@@ -293,19 +262,11 @@ impl<'a, T: Read + Write> Modem<'a, T> {
     // (e.g. a stale +CMTI). A timeout must reconnect to avoid misattributing
     // a delayed OK to the next command.
     fn command(&mut self, cmd: &str) -> Result<Option<Vec<String>>> {
-        self.command_with_timeout(cmd, COMMAND_TIMEOUT)
-    }
-
-    fn command_with_timeout(
-        &mut self,
-        cmd: &str,
-        timeout: Duration,
-    ) -> Result<Option<Vec<String>>> {
         ensure!(!self.stop.load(Ordering::Relaxed), "stopping");
         self.serial
             .get_mut()
             .write_all(format!("{cmd}\r\n").as_bytes())?;
-        let deadline = Instant::now() + timeout;
+        let deadline = Instant::now() + self.timeout;
         let mut lines = Vec::new();
         while Instant::now() < deadline {
             ensure!(!self.stop.load(Ordering::Relaxed), "stopping");
@@ -325,6 +286,15 @@ impl<'a, T: Read + Write> Modem<'a, T> {
             }
         }
         bail!("timeout waiting for {cmd}")
+    }
+
+    // A rejected query and an absent field both mean the capability is unavailable.
+    fn query<T>(&mut self, cmd: &str, parse: impl Fn(&str) -> Option<T>) -> Result<Option<T>> {
+        Ok(self
+            .command(cmd)?
+            .iter()
+            .flatten()
+            .find_map(|line| parse(line)))
     }
 
     fn required(&mut self, cmd: &str) -> Result<Vec<String>> {
@@ -364,7 +334,7 @@ impl<'a, T: Read + Write> Modem<'a, T> {
 
     // False requests a later recovery scan. Retained SMS will instead be
     // revisited when delivery finishes, avoiding repeated CPMS changes.
-    fn process(&mut self, slot: Slot, inbox: &impl Inbox) -> Result<bool> {
+    fn process(&mut self, slot: Slot, inbox: &Queue) -> Result<bool> {
         let (mem, index) = slot;
         ensure!(self.select(mem)?, "cannot select {mem} storage");
         let Some(lines) = self.command(&format!("AT+CMGR={index}"))? else {

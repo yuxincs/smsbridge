@@ -3,6 +3,8 @@ use std::{env, time::Duration};
 use anyhow::{Context, Result, bail, ensure};
 use reqwest::Url;
 
+pub const DEFAULT_BAUD: u32 = 115_200;
+
 pub struct Config {
     pub webhook: Url,
     pub port: String,
@@ -50,7 +52,7 @@ impl Config {
 impl Settings {
     pub fn validate(self) -> Result<Config> {
         let webhook = parse_webhook(&self.webhook_url)?;
-        let baud = self.baud_rate.unwrap_or(115200);
+        let baud = self.baud_rate.unwrap_or(DEFAULT_BAUD);
         // macOS pseudo-terminals use zero to skip the hardware speed ioctl.
         ensure!(
             baud > 0 || cfg!(target_os = "macos"),

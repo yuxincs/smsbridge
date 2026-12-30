@@ -1,22 +1,33 @@
-use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeMap;
+
+use anyhow::{Result, bail, ensure};
 use serde_json::{Value, json};
 use serial_codec::sms::{
     gsm7::{self, Tables},
     hex_encode,
-    pdu::{self, Alphabet, Concat, IEI_CONCAT_8, IEI_CONCAT_16, Tpdu, Udh},
+    pdu::{self, Alphabet, IEI_CONCAT_8, IEI_CONCAT_16, Tpdu, Udh},
     ucs2,
 };
 
+// Sequence numbers identify parts within a group. The reference width
+// distinguishes an 8-bit reference from a 16-bit one with the same value.
+#[derive(Hash, Eq, PartialEq)]
+pub struct Group {
+    sender: String,
+    reference: Option<u16>,
+    wide: bool,
+    pub total: u8,
+}
+
 pub struct Segment {
-    pub sender: String,
-    pub concat: Option<Concat>,
+    pub seq: u8,
     date: Option<String>,
     alphabet: Alphabet,
     tables: Tables,
     payload: Vec<u8>,
 }
 
-pub fn decode(pdu: &str) -> Result<Segment> {
+pub fn decode(pdu: &str) -> Result<(Group, Segment)> {
     let Tpdu::Deliver(sms) = pdu::decode_hex(pdu)?.tpdu else {
         bail!("expected SMS-DELIVER");
     };
@@ -36,9 +47,14 @@ pub fn decode(pdu: &str) -> Result<Segment> {
         );
     }
 
-    Ok(Segment {
+    let group = Group {
         sender: sms.originator.to_string(),
-        concat,
+        reference: concat.map(|c| c.reference),
+        wide: concat.is_some_and(|c| c.ref_16bit),
+        total: concat.map_or(1, |c| c.total),
+    };
+    let part = Segment {
+        seq: concat.map_or(1, |c| c.seq),
         date: sms.scts.map(|t| t.to_string()),
         alphabet: if sms.dcs.compressed {
             Alphabet::Bit8
@@ -47,14 +63,17 @@ pub fn decode(pdu: &str) -> Result<Segment> {
         },
         tables: header.map_or(Tables::DEFAULT, Udh::tables),
         payload: sms.user_data.payload,
-    })
+    };
+    Ok((group, part))
 }
 
 impl Segment {
+    fn same_encoding(&self, other: &Self) -> bool {
+        self.alphabet == other.alphabet && self.tables == other.tables
+    }
+
     pub fn same_data(&self, other: &Self) -> bool {
-        self.alphabet == other.alphabet
-            && self.tables == other.tables
-            && self.payload == other.payload
+        self.same_encoding(other) && self.payload == other.payload
     }
 
     fn render(&self, bytes: &[u8]) -> String {
@@ -66,73 +85,52 @@ impl Segment {
     }
 }
 
-/// Build the webhook body for a single SMS or a complete or expired group.
-pub fn payload(parts: &[Segment], receiver: Option<&str>) -> Result<Value> {
-    let first = parts.first().context("empty SMS group")?;
-    let Some(group) = first.concat else {
-        ensure!(parts.len() == 1, "unexpected additional SMS parts");
-        return Ok(json!({
-            "date": first.date,
-            "sender": first.sender,
-            "receiver": receiver,
-            "content": first.render(&first.payload),
-            "partial": false,
-        }));
-    };
-
-    let mut slots = vec![None; usize::from(group.total)];
-    for part in parts {
-        let c = part.concat.context("missing multipart header")?;
-        ensure!(
-            first.sender == part.sender
-                && c == (Concat {
-                    seq: c.seq,
-                    ..group
-                }),
-            "mixed SMS groups"
-        );
-        let slot = &mut slots[usize::from(c.seq) - 1];
-        ensure!(slot.replace(part).is_none(), "duplicate SMS part");
-    }
-    let date = slots[0]
-        .and_then(|part| part.date.as_ref())
-        .or_else(|| parts.iter().filter_map(|p| p.date.as_ref()).min());
-
-    let mut received = Vec::new();
-    let mut missing = Vec::new();
-    let mut bytes = Vec::new();
-    let mut content = String::new();
-    for seq in 1..=group.total {
-        let Some(part) = slots[usize::from(seq) - 1] else {
-            missing.push(seq);
-            content.push_str(&format!("<MISSING PART #{seq}>"));
-            continue;
-        };
-        received.push(seq);
-        bytes.extend_from_slice(&part.payload);
-        // A UTF-16 surrogate pair or GSM escape can cross a segment boundary.
-        // Decode each uninterrupted run of the same encoding together.
-        if let Some(Some(next)) = slots.get(usize::from(seq))
-            && next.alphabet == part.alphabet
-            && next.tables == part.tables
-        {
-            continue;
+impl Group {
+    /// Render one SMS, including gaps in a partial multipart message.
+    pub fn payload(&self, parts: &BTreeMap<u8, Segment>, receiver: Option<&str>) -> Value {
+        let date = parts
+            .get(&1)
+            .and_then(|part| part.date.as_ref())
+            .or_else(|| parts.values().filter_map(|p| p.date.as_ref()).min());
+        let mut missing = Vec::new();
+        let mut bytes = Vec::new();
+        let mut content = String::new();
+        for seq in 1..=self.total {
+            let Some(part) = parts.get(&seq) else {
+                missing.push(seq);
+                content.push_str(&format!("<MISSING PART #{seq}>"));
+                continue;
+            };
+            bytes.extend_from_slice(&part.payload);
+            // A UTF-16 surrogate pair or GSM escape can cross a segment boundary.
+            if seq < self.total
+                && parts
+                    .get(&(seq + 1))
+                    .is_some_and(|next| part.same_encoding(next))
+            {
+                continue;
+            }
+            content.push_str(&part.render(&bytes));
+            bytes.clear();
         }
-        content.push_str(&part.render(&bytes));
-        bytes.clear();
-    }
 
-    Ok(json!({
-        "date": date,
-        "sender": first.sender,
-        "receiver": receiver,
-        "content": content,
-        "multipart": {
-            "reference": format!("{}-{}", group.reference, group.total),
-            "parts_count": group.total,
-            "received_parts": received,
-            "missing_parts": missing,
-            "complete": missing.is_empty(),
-        },
-    }))
+        let mut body = json!({
+            "date": date,
+            "sender": self.sender,
+            "receiver": receiver,
+            "content": content,
+        });
+        if let Some(reference) = self.reference {
+            body["multipart"] = json!({
+                "reference": format!("{reference}-{}", self.total),
+                "parts_count": self.total,
+                "received_parts": parts.keys().collect::<Vec<_>>(),
+                "missing_parts": missing,
+                "complete": missing.is_empty(),
+            });
+        } else {
+            body["partial"] = false.into();
+        }
+        body
+    }
 }
