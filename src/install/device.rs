@@ -1,6 +1,6 @@
 //! Manage named modems in the shared configuration and their systemd units.
 use std::{
-    fs::{self, File},
+    fs::File,
     io::{self, IsTerminal},
     path::{Path, PathBuf},
 };
@@ -8,13 +8,15 @@ use std::{
 use anyhow::{Context, Result, ensure};
 
 use super::{
-    BINARY_PATH, CONFIG_PATH, TEMPLATE_PATH, Target, discovery, private_config, regular_file,
+    BINARY_PATH, CONFIG_PATH, TEMPLATE_PATH, Target, discovery, installed_config, regular_file,
     stage, systemctl, target,
 };
 use crate::{
     cli::Device,
-    config::{Config, PORT, RECEIVER, WEBHOOK, optional_setting, parse_webhook},
-    registry::{Registry, check_name, check_port, valid_value},
+    config::{
+        Config, Registry, check_name, check_port,
+        load::{self, ConfigFile},
+    },
 };
 
 pub fn run(command: Device) -> Result<()> {
@@ -35,7 +37,7 @@ pub fn run(command: Device) -> Result<()> {
     match command {
         Device::List => {
             lock.lock_shared()?;
-            target.list(&load(&path)?)
+            target.list(required_config(&path)?.registry())
         }
         Device::Add {
             name,
@@ -43,13 +45,13 @@ pub fn run(command: Device) -> Result<()> {
             receiver,
         } => {
             check_name(&name)?;
-            let Some(port) = target.select_port(&load_for_add(&path, &name)?, port)? else {
+            let Some(port) = target.select_port(load_for_add(&path, &name)?.registry(), port)?
+            else {
                 return Ok(());
             };
             check_port(&port.path)?;
-            let receiver = input(receiver, RECEIVER, "Receiver")?;
-            let webhook = input(None, WEBHOOK, "Webhook URL")?;
-            if parse_webhook(&webhook)?.scheme() == "http" {
+            let credentials = load::credentials(receiver)?;
+            if credentials.uses_http {
                 eprintln!("Warning! {}", crate::HTTP_WARNING);
             }
 
@@ -57,25 +59,20 @@ pub fn run(command: Device) -> Result<()> {
             // Other registrations or a USB reconnect may have happened while
             // the operator was choosing a modem and entering credentials.
             port.verify()?;
-            let entries = load_for_add(&path, &name)?;
+            let file = load_for_add(&path, &name)?;
             let requested = target.resolve(&port.path);
-            for (unit, config) in target.assignments(&entries)? {
+            for (unit, config) in target.assignments(file.registry())? {
                 let existing = target.resolve(&config.port);
                 ensure!(
                     existing != requested && !port.is_sibling(&existing),
                     "serial port already assigned to {unit}"
                 );
                 ensure!(
-                    config.receiver.as_ref() != Some(&receiver),
+                    config.receiver.as_ref() != Some(&credentials.receiver),
                     "receiver already assigned to {unit}"
                 );
             }
-            let fields = [
-                ("port", port.path.as_str()),
-                ("receiver", receiver.as_str()),
-                ("webhook_url", webhook.as_str()),
-            ];
-            let edited = entries.edit_device(&name, Some(&fields))?;
+            let edited = file.add(&name, &port.path, &credentials)?;
             save(&path, &edited)?;
 
             let unit = device_unit(&name);
@@ -92,12 +89,7 @@ pub fn run(command: Device) -> Result<()> {
         Device::Remove { name } => {
             check_name(&name)?;
             lock.lock()?;
-            let entries = load(&path)?;
-            ensure!(
-                entries.devices.contains_key(&name),
-                "device is not registered"
-            );
-            let edited = entries.edit_device(&name, None)?;
+            let edited = required_config(&path)?.remove(&name)?;
             if let Some(ctl) = target.systemctl {
                 let unit = device_unit(&name);
                 disable(ctl, &unit)
@@ -114,21 +106,17 @@ fn device_unit(name: &str) -> String {
     format!("smsbridge@{name}.service")
 }
 
-fn load_for_add(path: &Path, name: &str) -> Result<Registry> {
-    let entries = load(path)?;
-    ensure!(
-        !entries.devices.contains_key(name),
-        "device already registered"
-    );
-    Ok(entries)
+fn required_config(path: &Path) -> Result<ConfigFile> {
+    installed_config(path)?.context("missing smsbridge.yaml, run smsbridge --install first")
 }
 
-fn load(path: &Path) -> Result<Registry> {
+fn load_for_add(path: &Path, name: &str) -> Result<ConfigFile> {
+    let file = required_config(path)?;
     ensure!(
-        private_config(path)?.is_some(),
-        "missing smsbridge.yaml, run smsbridge --install first"
+        !file.registry().devices.contains_key(name),
+        "device already registered"
     );
-    Registry::parse(fs::read_to_string(path).context("reading smsbridge.yaml")?)
+    Ok(file)
 }
 
 fn save(path: &Path, document: &str) -> Result<()> {
@@ -136,30 +124,6 @@ fn save(path: &Path, document: &str) -> Result<()> {
         .persist(path)
         .context("updating smsbridge.yaml")?;
     Ok(())
-}
-
-fn configured(argument: Option<String>, key: &str) -> Result<Option<String>> {
-    match argument {
-        Some(value) => Ok(Some(value)),
-        None => optional_setting(key),
-    }
-}
-
-fn input(argument: Option<String>, key: &str, prompt: &str) -> Result<String> {
-    let value = if let Some(value) = configured(argument, key)? {
-        value
-    } else if io::stdin().is_terminal() {
-        rpassword::prompt_password(format!("{prompt} (hidden) > "))?
-    } else {
-        ensure!(key == WEBHOOK, "missing {key}");
-        let url = io::read_to_string(io::stdin()).context("reading webhook URL")?;
-        url.strip_suffix("\r\n")
-            .or_else(|| url.strip_suffix('\n'))
-            .unwrap_or(&url)
-            .to_owned()
-    };
-    ensure!(valid_value(&value), "missing or invalid {key}");
-    Ok(value)
 }
 
 impl Target {
@@ -191,7 +155,7 @@ impl Target {
         entries: &Registry,
         port: Option<String>,
     ) -> Result<Option<discovery::Selection>> {
-        if let Some(path) = configured(port, PORT)? {
+        if let Some(path) = load::registration_port(port)? {
             return Ok(Some(discovery::Selection::explicit(path)));
         }
         ensure!(

@@ -1,12 +1,13 @@
-use std::{env, time::Duration};
+//! Source-independent settings for the forwarding worker and device commands.
+pub mod load;
 
-use anyhow::{Context, Result, bail, ensure};
+use std::time::Duration;
+
+#[cfg(target_os = "linux")]
+use anyhow::{Result, ensure};
 use reqwest::Url;
 
 pub const DEFAULT_BAUD: u32 = 115_200;
-pub const PORT: &str = "SMSBRIDGE_SERIAL_PORT";
-pub const RECEIVER: &str = "SMSBRIDGE_RECEIVER";
-pub const WEBHOOK: &str = "SMSBRIDGE_WEBHOOK_URL";
 
 pub struct Config {
     pub webhook: Url,
@@ -17,85 +18,55 @@ pub struct Config {
     pub health_interval: Duration,
 }
 
-// Command-line runs and installed services share validation and defaults.
-#[cfg_attr(
-    target_os = "linux",
-    derive(serde::Deserialize),
-    serde(deny_unknown_fields)
-)]
-pub struct Settings {
-    pub webhook_url: String,
-    pub port: String,
-    pub receiver: Option<String>,
-    pub baud_rate: Option<u32>,
-    pub multipart_timeout_secs: Option<u32>,
-    pub health_interval_secs: Option<u32>,
+/// Only administration needs the full set of validated modems.
+#[cfg(target_os = "linux")]
+pub struct Registry {
+    pub devices: std::collections::BTreeMap<String, Config>,
+    pub standalone: Option<Config>,
 }
 
-impl Config {
-    pub fn read() -> Result<Self> {
-        // env::var's NotUnicode error includes the secret URL in its error chain.
-        let webhook_url = env::var_os(WEBHOOK)
-            .context("set SMSBRIDGE_WEBHOOK_URL to the destination URL")?
-            .into_string()
-            .map_err(|_| anyhow::anyhow!("SMSBRIDGE_WEBHOOK_URL must be valid UTF-8"))?;
-        Settings {
-            webhook_url,
-            port: optional_setting(PORT)?
-                .context("set SMSBRIDGE_SERIAL_PORT to the modem's AT port")?,
-            receiver: optional_setting(RECEIVER)?,
-            baud_rate: number("SMSBRIDGE_BAUD_RATE")?,
-            multipart_timeout_secs: number("SMSBRIDGE_MULTIPART_TIMEOUT_SECS")?,
-            health_interval_secs: number("SMSBRIDGE_HEALTH_INTERVAL_SECS")?,
-        }
-        .validate()
-    }
+/// Keep the operator's original URL spelling when storing a registration.
+#[cfg(target_os = "linux")]
+pub struct Credentials {
+    pub receiver: String,
+    webhook_url: String,
+    pub uses_http: bool,
 }
 
-impl Settings {
-    pub fn validate(self) -> Result<Config> {
-        let webhook = parse_webhook(&self.webhook_url)?;
-        let baud = self.baud_rate.unwrap_or(DEFAULT_BAUD);
-        // macOS pseudo-terminals use zero to skip the hardware speed ioctl.
-        ensure!(
-            baud > 0 || cfg!(target_os = "macos"),
-            "baud rate must be positive"
-        );
-        let timeout = self.multipart_timeout_secs.unwrap_or(300);
-        ensure!(timeout > 0, "multipart timeout must be positive");
-        Ok(Config {
-            webhook,
-            port: self.port,
-            receiver: self.receiver,
-            baud,
-            multipart_timeout: Duration::from_secs(timeout.into()),
-            health_interval: Duration::from_secs(self.health_interval_secs.unwrap_or(300).into()),
-        })
-    }
+#[cfg(target_os = "linux")]
+pub fn valid_value(value: &str) -> bool {
+    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
 }
 
-pub fn parse_webhook(webhook: &str) -> Result<Url> {
-    let webhook = Url::parse(webhook).context("invalid SMSBRIDGE_WEBHOOK_URL")?;
+// The name is also part of a systemd instance and dynamic user.
+// Leave room for the "smsbridge-" prefix in a 31-byte username.
+#[cfg(target_os = "linux")]
+pub fn check_name(name: &str) -> Result<()> {
     ensure!(
-        matches!(webhook.scheme(), "https" | "http") && webhook.host().is_some(),
-        "SMSBRIDGE_WEBHOOK_URL must be an HTTP(S) URL"
+        name.len() <= 21
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+            && name
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
+        "use 1-21 letters, digits, hyphens or underscores, starting with a letter or digit"
     );
-    Ok(webhook)
+    Ok(())
 }
 
-fn number(name: &str) -> Result<Option<u32>> {
-    optional_setting(name)?
-        .map(|s| {
-            s.parse()
-                .with_context(|| format!("invalid number for {name}"))
-        })
-        .transpose()
-}
+#[cfg(target_os = "linux")]
+pub fn check_port(port: &str) -> Result<()> {
+    use std::path::Path;
 
-pub fn optional_setting(name: &str) -> Result<Option<String>> {
-    match env::var(name) {
-        Ok(value) if !value.trim().is_empty() => Ok(Some(value)),
-        Err(env::VarError::NotPresent) => Ok(None),
-        _ => bail!("invalid value for {name}"),
-    }
+    let path = Path::new(port);
+    ensure!(
+        valid_value(port)
+            && path.starts_with("/dev")
+            && path != Path::new("/dev")
+            && !port.split('/').any(|c| c == ".."),
+        "specify an absolute serial port under /dev"
+    );
+    Ok(())
 }

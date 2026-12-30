@@ -74,7 +74,7 @@ pub fn run() -> Result<()> {
     };
     #[cfg(target_os = "linux")]
     match args.command {
-        Some(Command::Run { name }) => crate::run(crate::registry::from_stdin(name.as_deref())?),
+        Some(Command::Run { name }) => crate::run(crate::config::load::service(name.as_deref())?),
         Some(Command::Device(command)) => crate::install::device::run(command),
         None if args.install => crate::install::run(),
         None => bail!("unexpected arguments, see --help"),

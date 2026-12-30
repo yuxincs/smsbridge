@@ -1,26 +1,45 @@
-//! One private YAML file for the standalone service and all named modems.
-use std::{
-    collections::{BTreeMap, HashSet},
-    fs::File,
-    io,
-    path::Path,
-};
+//! Decode and edit YAML in memory. No environment or filesystem access here.
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use serde::Deserialize;
 use yaml_edit::{Mapping, ScalarValue, YamlFile};
 use yaml_serde::Value;
 
-use crate::config::{Config, Settings};
+use super::Settings;
+use crate::config::{Config, Credentials, Registry, check_name, check_port, valid_value};
 
-pub struct Registry {
-    source: String,
-    pub devices: BTreeMap<String, Config>,
-    pub standalone: Option<Config>,
+// A service validates only its own section. An invalid sibling must not
+// prevent an otherwise healthy modem from starting.
+pub(super) fn service(source: &str, name: Option<&str>) -> Result<Config> {
+    let doc = parse_document(source)?;
+    match name {
+        Some(name) => {
+            check_name(name)?;
+            let item = doc
+                .get("devices")
+                .and_then(|d| d.get(name))
+                .context("device is not registered")?;
+            section(item, true)
+        }
+        None => section(
+            doc.get("standalone")
+                .context("missing standalone mapping")?,
+            false,
+        ),
+    }
 }
 
-impl Registry {
-    pub fn parse(source: String) -> Result<Self> {
+/// Administration validates every section. Retain the source for lossless
+/// edits and keep the read-only registry independent of the document.
+pub struct ConfigFile {
+    registry: Registry,
+    source: String,
+    document: yaml_serde::Mapping,
+}
+
+impl ConfigFile {
+    pub(super) fn parse(source: String) -> Result<Self> {
         let document = parse_document(&source)?;
         let standalone = document
             .get("standalone")
@@ -43,21 +62,45 @@ impl Registry {
             }
         }
         Ok(Self {
+            registry: Registry {
+                devices,
+                standalone,
+            },
             source,
-            devices,
-            standalone,
+            document,
         })
+    }
+
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    pub fn add(self, name: &str, port: &str, credentials: &Credentials) -> Result<String> {
+        let fields = [
+            ("port", port),
+            ("receiver", credentials.receiver.as_str()),
+            ("webhook_url", credentials.webhook_url.as_str()),
+        ];
+        self.edit_device(name, Some(&fields))
+    }
+
+    pub fn remove(self, name: &str) -> Result<String> {
+        ensure!(
+            self.registry.devices.contains_key(name),
+            "device is not registered"
+        );
+        self.edit_device(name, None)
     }
 
     // Apply the same edit to the original YAML and its parsed value. Re-reading
     // the result before saving catches unintended changes to any other setting.
-    pub fn edit_device(&self, name: &str, fields: Option<&[(&str, &str)]>) -> Result<String> {
+    fn edit_device(self, name: &str, fields: Option<&[(&str, &str)]>) -> Result<String> {
         let file: YamlFile = self
             .source
             .parse()
             .map_err(|_| anyhow!("cannot edit smsbridge.yaml"))?;
         let document = file.ensure_document();
-        let mut expected = parse_document(&self.source)?;
+        let mut expected = self.document;
         let devices = expected
             .entry("devices".into())
             .or_insert_with(|| Value::Mapping(Default::default()))
@@ -127,60 +170,4 @@ fn section(item: &Value, named: bool) -> Result<Config> {
     let config = settings.validate()?;
     check_port(&config.port)?;
     Ok(config)
-}
-
-pub fn from_stdin(name: Option<&str>) -> Result<Config> {
-    // systemd opens the root-only file for us. Drop its descriptor before the
-    // worker opens a serial port or makes any network requests.
-    let input = File::from(rustix::io::dup(io::stdin())?);
-    rustix::stdio::dup2_stdin(File::open("/dev/null")?)?;
-    let doc = parse_document(&io::read_to_string(input).context("reading smsbridge.yaml")?)?;
-    match name {
-        Some(name) => {
-            check_name(name)?;
-            let item = doc
-                .get("devices")
-                .and_then(|d| d.get(name))
-                .context("device is not registered")?;
-            section(item, true)
-        }
-        None => section(
-            doc.get("standalone")
-                .context("missing standalone mapping")?,
-            false,
-        ),
-    }
-}
-
-pub fn valid_value(value: &str) -> bool {
-    !value.is_empty() && value.trim() == value && !value.chars().any(char::is_control)
-}
-
-// The name is also part of a systemd instance and dynamic user.
-// Leave room for the "smsbridge-" prefix in a 31-byte username.
-pub fn check_name(name: &str) -> Result<()> {
-    ensure!(
-        name.len() <= 21
-            && name
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_alphanumeric)
-            && name
-                .bytes()
-                .all(|c| c.is_ascii_alphanumeric() || b"_-".contains(&c)),
-        "use 1-21 letters, digits, hyphens or underscores, starting with a letter or digit"
-    );
-    Ok(())
-}
-
-pub fn check_port(port: &str) -> Result<()> {
-    let path = Path::new(port);
-    ensure!(
-        valid_value(port)
-            && path.starts_with("/dev")
-            && path != Path::new("/dev")
-            && !port.split('/').any(|c| c == ".."),
-        "specify an absolute serial port under /dev"
-    );
-    Ok(())
 }

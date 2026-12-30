@@ -6,8 +6,6 @@ mod delivery;
 mod install;
 mod modem;
 mod queue;
-#[cfg(target_os = "linux")]
-mod registry;
 mod sms;
 
 use std::sync::{
@@ -39,7 +37,7 @@ impl Drop for StopOnExit<'_> {
 
 fn main() -> Result<()> {
     if env::args_os().len() == 1 {
-        run(Config::read()?)
+        run(config::load::environment()?)
     } else {
         cli::run()
     }

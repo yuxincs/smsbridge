@@ -10,7 +10,7 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use serialport::{Location, SerialPortType, UsbPortInfo};
 
-use crate::{modem, registry::valid_value};
+use crate::{config::valid_value, modem};
 
 type Node = (u64, u64);
 

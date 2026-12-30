@@ -15,7 +15,10 @@ use anyhow::{Context, Result, ensure};
 use rustix::process::geteuid;
 use tempfile::NamedTempFile;
 
-use crate::SYSTEMD_ONLY;
+use crate::{
+    SYSTEMD_ONLY,
+    config::load::{self, ConfigFile},
+};
 
 const BINARY_PATH: &str = "usr/local/bin/smsbridge";
 const CONFIG_PATH: &str = "etc/smsbridge.yaml";
@@ -122,14 +125,11 @@ fn install(root: &Path) -> Result<()> {
     let unit = root.join("etc/systemd/system/smsbridge.service");
     let template = root.join(TEMPLATE_PATH);
     let binary = root.join(BINARY_PATH);
-    let has_config = private_config(&config)?.is_some();
     regular_file(&unit)?;
     regular_file(&template)?;
     regular_file(&binary)?;
 
-    if has_config {
-        crate::registry::Registry::parse(fs::read_to_string(&config)?)?;
-    }
+    let has_config = installed_config(&config)?.is_some();
 
     // Finish staging all files before replacing any of them. Rename also works
     // when the installed executable is running or is the installer itself.
@@ -156,16 +156,16 @@ fn install(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn private_config(config: &Path) -> Result<Option<fs::Metadata>> {
-    let existing = regular_file(config)?;
-    if let Some(info) = &existing {
-        ensure!(
-            info.uid() == geteuid().as_raw() && info.mode() & 0o077 == 0,
-            "{} must be owned by the installing user and private (chmod 600)",
-            config.display()
-        );
-    }
-    Ok(existing)
+fn installed_config(path: &Path) -> Result<Option<ConfigFile>> {
+    let Some(info) = regular_file(path)? else {
+        return Ok(None);
+    };
+    ensure!(
+        info.uid() == geteuid().as_raw() && info.mode() & 0o077 == 0,
+        "{} must be owned by the installing user and private (chmod 600)",
+        path.display()
+    );
+    load::file(path).map(Some)
 }
 
 fn regular_file(path: &Path) -> Result<Option<fs::Metadata>> {

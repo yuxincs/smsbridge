@@ -113,6 +113,7 @@ fn startup_log(cmd: Command, modem: &mut TTYPort, tty: String) -> Result<String>
     child.terminate()?;
     let output = child.wait(TIMEOUT)?;
     ready?;
+    assert!(output.stdout.is_empty(), "unexpected startup output");
     assert_eq!(&first, b"AT\r\n");
     Ok(String::from_utf8(output.stderr)?)
 }
@@ -147,32 +148,42 @@ fn warns_once_at_startup_only_for_http_without_exposing_the_url() -> Result<()> 
 #[cfg(target_os = "linux")]
 #[test]
 fn services_read_their_own_section_without_writes_or_secret_output() -> Result<()> {
-    use std::{fs::File, io::Write};
+    use std::fs;
 
     let (mut first, office_peer) = TTYPort::pair()?;
     let (mut second, home_peer) = TTYPort::pair()?;
     let office = office_peer.name().context("unnamed PTY")?;
     let home = home_peer.name().context("unnamed PTY")?;
-    let mut file = tempfile::NamedTempFile::new()?;
-    writeln!(
-        file,
+    let settings = format!(
         r#"
 devices:
   office:
     port: "{office}"
     receiver: "+12025550101"
     webhook_url: "http://127.0.0.1:1/private-webhook"
+  broken:
+    port: "/dev/ttyUSB4"
+    receiver: "private-token"
+    webhook_url: "file:///private-token"
 standalone:
   port: "{home}"
   webhook_url: "https://example.invalid/another-webhook"
 "#
-    )?;
+    );
+    // The invalid URL must reject only the modem that uses it.
+    service_error(&["run", "broken"], &settings)?;
+
+    let file = tempfile::NamedTempFile::new()?;
+    fs::write(file.path(), settings)?;
     for (args, master, tty, warn) in [
         (&["run", "office"][..], &mut first, office, true),
         (&["run"][..], &mut second, home, false),
     ] {
         let mut cmd = command();
-        cmd.args(args).stdin(File::open(file.path())?);
+        cmd.args(args)
+            .env("SMSBRIDGE_WEBHOOK_URL", "file:///private-env")
+            .env("SMSBRIDGE_BAUD_RATE", "not-a-number")
+            .stdin(fs::File::open(file.path())?);
         let stderr = startup_log(cmd, master, tty)?;
         assert_eq!(stderr.contains("HTTP webhook"), warn);
         for secret in ["12025550101", "private-", "another-webhook"] {

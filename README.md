@@ -108,6 +108,8 @@ Each modem accepts `baud_rate` (default `115200`), `multipart_timeout_secs` (def
 
 Edit with `sudoedit /etc/smsbridge.yaml`, then restart just the affected instance with `sudo systemctl restart smsbridge@modem1.service`. If you add a device manually, enable and start that instance with `sudo systemctl enable --now smsbridge@modem1.service`. Keep one reader per AT port.
 
+Each service loads its own section and ignores `SMSBRIDGE_*` environment variables. If one modem has invalid settings, the others can still start as long as the YAML document is valid. Installation and device commands validate the entire file.
+
 Each instance runs under its own account. At startup, systemd opens the shared file as [standard input](https://man7.org/linux/man-pages/man5/systemd.exec.5.html#LOGGING_AND_STANDARD_INPUT/OUTPUT). The process reads the file, keeps its own settings and closes the descriptor before opening the modem. The service command line and environment contain no receivers or webhook URLs. The service uses the `dialout` group. Check the port’s group with `ls -l /dev/ttyUSB1` and use `sudo systemctl edit smsbridge@modem1.service` for local overrides.
 
 The optional standalone `smsbridge.service` reads the top-level `standalone` mapping in the same file. It requires both `port` and `webhook_url`. Omitting `receiver` produces `"receiver": null`. This service is managed separately from the named devices. Start it with `sudo systemctl enable --now smsbridge.service`.

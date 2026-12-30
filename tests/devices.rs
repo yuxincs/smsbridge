@@ -13,7 +13,9 @@ use super::{EXE, install, systemd_image};
 use crate::{TIMEOUT, fixture};
 
 const CONFIG: &str = "etc/smsbridge.yaml";
-const WEBHOOK: &str = "https://example.invalid/private-webhook?token=private-token&b=2#fragment";
+// Host casing and an explicit default port must survive URL validation.
+const WEBHOOK: &str =
+    "https://EXAMPLE.invalid:443/private-webhook?token=private-token&b=2#fragment";
 const FIRST: &str = "+12025550101";
 const SECOND: &str = "+12025550102";
 const THIRD: &str = "+12025550103";
@@ -61,12 +63,13 @@ fn read_only(cmd: Command, success: bool) -> Result<String> {
 fn registration_respects_port_precedence_and_keeps_credentials_intact() -> Result<()> {
     let image = installed_image()?;
     let root = image.path();
-    // A supplied --port takes precedence over the environment. Neither port
+    // Explicit flags take precedence over the environment. Neither port
     // needs to exist on the machine provisioning the offline image.
     let west_port = "/dev/serial/by-id/usb-test-if02-port0";
     let east_port = "/dev/ttyUSB7";
     let output = add(root, "west", west_port, SECOND)
         .env("SMSBRIDGE_SERIAL_PORT", east_port)
+        .env("SMSBRIDGE_RECEIVER", FIRST)
         .output()?;
     check(output, true)?;
     // Exercise a second registration with environment defaults and a piped URL.
@@ -149,7 +152,12 @@ fn rejects_invalid_or_unsafe_configuration_without_writing_or_exposing_secrets()
 
     // Both syntax and type errors can include secrets in parser diagnostics.
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    let registered = fs::read_to_string(&path)?;
     for invalid in [
+        // Administration validates the whole file, even when editing another device.
+        format!(
+            "{registered}\nstandalone:\n  port: /dev/ttyUSB4\n  webhook_url: file:///private-token\n"
+        ),
         format!("devices:\n  east:\n    webhook_url: '{WEBHOOK}' invalid\n"),
         format!(
             "devices:\n  east:\n    port: /dev/ttyUSB2\n    receiver: '{FIRST}'\n    webhook_url: '{WEBHOOK}'\n    baud_rate: 'private-token'\n"
